@@ -156,6 +156,35 @@ func TestIndexDoesNotResurrectDeletedSession(t *testing.T) {
 	}
 }
 
+// Mesmo com um meta ainda pendente (só o timestamp mudou), um Store não devolve
+// ao índice a sessão que outro excluiu.
+func TestIndexPendingMetaDoesNotResurrectDeletedSession(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	a := mustOpen(t, dir)
+	sx := mustCreate(t, a, nil)
+	near := textEvent(8)
+	near.Timestamp = sx.LastUpdateTime().Add(indexTimestampSlack / 4)
+	if err := a.AppendEvent(ctx, sx, near); err != nil {
+		t.Fatal(err)
+	}
+	if err := mustOpen(t, dir).Delete(ctx, &session.DeleteRequest{AppName: AppName, UserID: UserID, SessionID: sx.ID()}); err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, a, nil)
+	// Lê o arquivo antes de abrir outro Store, que repararia o índice.
+	raw, err := os.ReadFile(a.indexPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), sx.ID()) {
+		t.Fatalf("sessão excluída voltou ao index.json: %s", raw)
+	}
+	if _, ok := metaIDs(t, a)[sx.ID()]; ok {
+		t.Fatal("Store A ainda lista a sessão excluída por outro")
+	}
+}
+
 // O Store que excluiu não devolve a sessão ao índice mesmo quando outro Store
 // regravou o índice (ainda com ela) entre a exclusão e a próxima escrita.
 func TestIndexDeleteWinsOverStaleDiskEntry(t *testing.T) {

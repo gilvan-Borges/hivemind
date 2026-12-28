@@ -508,7 +508,13 @@ func sanitizeSessionEventCallIDs(events []*session.Event) {
 					newID = fmt.Sprintf("hm-call-%d-%d", ei, pi)
 				}
 				usedCallIDs[newID] = true
-				fc.ID = newID
+				if fc.ID != newID {
+					fixedPart, fixedCall := *part, *fc
+					fixedCall.ID = newID
+					fixedPart.FunctionCall = &fixedCall
+					part = &fixedPart
+					partsChanged = true
+				}
 				pending = append(pending, pendingCall{
 					origID: origID,
 					newID:  newID,
@@ -548,7 +554,13 @@ func sanitizeSessionEventCallIDs(events []*session.Event) {
 				}
 				if matchedIdx >= 0 {
 					pending[matchedIdx].used = true
-					fr.ID = pending[matchedIdx].newID
+					if newID := pending[matchedIdx].newID; fr.ID != newID {
+						fixedPart, fixedResp := *part, *fr
+						fixedResp.ID = newID
+						fixedPart.FunctionResponse = &fixedResp
+						part = &fixedPart
+						partsChanged = true
+					}
 					keptParts = append(keptParts, part)
 				} else {
 					// Orphaned FunctionResponse with no pending FunctionCall: drop it so OpenAI/OpenRouter
@@ -563,7 +575,12 @@ func sanitizeSessionEventCallIDs(events []*session.Event) {
 			if len(keptParts) == 0 {
 				keptParts = []*genai.Part{{Text: "ok"}}
 			}
-			ev.LLMResponse.Content.Parts = keptParts
+			// Copy on write: persist and the readers of an open session use the
+			// same event pointers without holding the session lock.
+			fixedEvent, fixedContent := *ev, *ev.LLMResponse.Content
+			fixedContent.Parts = keptParts
+			fixedEvent.LLMResponse.Content = &fixedContent
+			events[ei] = &fixedEvent
 		}
 	}
 }
@@ -1015,15 +1032,6 @@ func (s *fileSession) persist() error {
 	}
 	s.store.mu.Unlock()
 	return nil
-}
-
-func (s *fileSession) writeLocked() error {
-	rec := s.snapshot()
-	data, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return err
-	}
-	return atomicWrite(s.store.path(s.id), data)
 }
 
 func (s *fileSession) snapshot() record {
