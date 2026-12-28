@@ -80,3 +80,46 @@ func TestProbeProviderRecovery_AgySingleGroupExhaustedOrPoolHealthy(t *testing.T
 		t.Fatalf("expected agy circuit closed when multi-account pool still has reserve accounts, got %+v", snap2.Circuits["agy"])
 	}
 }
+
+// O monitor periódico sondava a cota (lançando o CLI do agy) a cada tick.
+func TestSelectProbeTargetsThrottlesHealthyQuotaProbes(t *testing.T) {
+	now := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	creds := map[string]bool{"agy": true, "opencode": true}
+	last := map[string]time.Time{}
+
+	// Primeira passada: nada foi sondado ainda, tudo com credencial entra.
+	got := selectProbeTargets(nil, creds, last, now, backgroundQuotaProbeEvery)
+	if !got["agy"] || !got["opencode"] || got["typesafe"] {
+		t.Fatalf("primeira passada deveria sondar agy e opencode (sem typesafe): %v", got)
+	}
+	for p := range got {
+		last[p] = now
+	}
+
+	// Ticks seguintes dentro do intervalo: nenhuma sonda de cota.
+	for i := 1; i <= 4; i++ {
+		tick := now.Add(time.Duration(i) * time.Minute)
+		if got := selectProbeTargets(nil, creds, last, tick, backgroundQuotaProbeEvery); len(got) != 0 {
+			t.Fatalf("tick +%dmin não deveria sondar provedores saudáveis: %v", i, got)
+		}
+	}
+
+	// Circuito aberto: sondado em todo tick, independente do intervalo.
+	open := map[string]bool{"agy": true}
+	got = selectProbeTargets(open, creds, last, now.Add(time.Minute), backgroundQuotaProbeEvery)
+	if !got["agy"] || got["opencode"] {
+		t.Fatalf("circuito aberto deve ser sondado sempre, e só ele: %v", got)
+	}
+
+	// Passado o intervalo, a cota volta a ser sondada.
+	got = selectProbeTargets(nil, creds, last, now.Add(backgroundQuotaProbeEvery), backgroundQuotaProbeEvery)
+	if !got["agy"] || !got["opencode"] {
+		t.Fatalf("após o intervalo a cota deveria ser sondada de novo: %v", got)
+	}
+
+	// Sonda sob demanda (intervalo 0): sempre tudo.
+	got = selectProbeTargets(nil, creds, last, now.Add(time.Second), 0)
+	if !got["agy"] || !got["opencode"] {
+		t.Fatalf("sonda sob demanda deve consultar tudo: %v", got)
+	}
+}
