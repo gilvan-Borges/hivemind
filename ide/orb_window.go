@@ -41,7 +41,9 @@ type OrbApp struct {
 	expandedW int
 	expandedH int
 	sawFront  bool
-	cancel    context.CancelFunc
+	// expandWake acorda watchOutsideClicks quando o painel abre (cap. 1).
+	expandWake chan struct{}
+	cancel     context.CancelFunc
 }
 
 func newOrbApp(addr, token string) *OrbApp {
@@ -54,8 +56,9 @@ func newOrbApp(addr, token string) *OrbApp {
 			IDEVisible: true,
 			Items:      []orb.OrbNotice{},
 		},
-		expandedW: orbExpandedW,
-		expandedH: orbExpandedH,
+		expandedW:  orbExpandedW,
+		expandedH:  orbExpandedH,
+		expandWake: make(chan struct{}, 1),
 	}
 }
 
@@ -230,6 +233,12 @@ func (o *OrbApp) SetOrbExpanded(expanded bool) {
 	if prev == expanded {
 		return
 	}
+	if expanded {
+		select {
+		case o.expandWake <- struct{}{}:
+		default:
+		}
+	}
 	curX, curY := wailsrt.WindowGetPosition(o.ctx)
 	curW, curH := wailsrt.WindowGetSize(o.ctx)
 	targetW, targetH := orbCollapsedW, orbCollapsedH
@@ -313,14 +322,21 @@ func (o *OrbApp) StartOrbResize(edge string) bool {
 }
 
 func (o *OrbApp) watchOutsideClicks(ctx context.Context) {
-	ticker := time.NewTicker(150 * time.Millisecond)
-	defer ticker.Stop()
 	outside := 0
 	for {
+		// Recolhido (o estado normal, o dia todo) não há clique externo a
+		// observar: dorme até o painel abrir, em vez de ~6,7 despertares/s.
+		waited, ok := o.waitWhileCollapsed(ctx)
+		if !ok {
+			return
+		}
+		if waited {
+			outside = 0
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(orbOutsidePoll):
 		}
 		o.mu.Lock()
 		expanded := o.expanded
@@ -350,6 +366,28 @@ func (o *OrbApp) watchOutsideClicks(ctx context.Context) {
 		o.SetOrbExpanded(false)
 		if o.ctx != nil {
 			wailsrt.EventsEmit(o.ctx, "hivemind:orb-collapse", true)
+		}
+	}
+}
+
+// orbOutsidePoll é o intervalo da vigia de clique externo com o painel aberto.
+const orbOutsidePoll = 150 * time.Millisecond
+
+// waitWhileCollapsed bloqueia enquanto o painel estiver recolhido. waited diz se
+// precisou esperar; ok é false se ctx terminou.
+func (o *OrbApp) waitWhileCollapsed(ctx context.Context) (waited, ok bool) {
+	for {
+		o.mu.Lock()
+		expanded := o.expanded
+		o.mu.Unlock()
+		if expanded {
+			return waited, ctx.Err() == nil
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			return waited, false
+		case <-o.expandWake:
 		}
 	}
 }
