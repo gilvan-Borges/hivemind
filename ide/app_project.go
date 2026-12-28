@@ -233,9 +233,9 @@ func (a *App) startWatcher(root string) {
 func (a *App) onFSChange(ev idecore.FileChangeEvent) {
 	hasFSChanges := len(ev.Changed) > 0 || ev.Overflow
 	if hasFSChanges && a.fileIndex != nil {
-		go func(target string) {
-			_ = a.fileIndex.Refresh(target)
-		}(ev.Root)
+		// Invalidate coalesce rajadas: uma varredura por segundo por projeto,
+		// em vez de uma por lote do watcher.
+		a.fileIndex.Invalidate(ev.Root)
 	}
 	if a.resident != nil {
 		a.resident.NoteHostEvent("arquivo")

@@ -88,9 +88,7 @@ func (a *App) StartRunWithOptions(
 		a.mobile.hub.SetSessionID(laneID, res.SessionID)
 	}
 	if a.fileIndex != nil && strings.TrimSpace(workspace) != "" {
-		go func(root string) {
-			_ = a.fileIndex.Refresh(root)
-		}(workspace)
+		a.fileIndex.Invalidate(workspace)
 	}
 	return res, err
 }
