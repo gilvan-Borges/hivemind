@@ -2,6 +2,7 @@ package idecore
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -602,6 +603,13 @@ func SearchWorkspaceText(root, query string, maxResults int) ([]TextSearchMatch,
 // SearchWorkspaceTextIndexed performs a parallel worker-pool text search across root,
 // reusing idx when provided to skip filesystem directory walks.
 func SearchWorkspaceTextIndexed(idx *FileIndex, root, query string, maxResults int) ([]TextSearchMatch, error) {
+	return SearchWorkspaceTextContext(context.Background(), idx, root, query, maxResults)
+}
+
+// SearchWorkspaceTextContext é SearchWorkspaceTextIndexed com cancelamento: os
+// workers param no próximo arquivo quando ctx termina. Uma busca substituída
+// devolve o que já tinha achado, sem erro (o resultado é descartado na interface).
+func SearchWorkspaceTextContext(ctx context.Context, idx *FileIndex, root, query string, maxResults int) ([]TextSearchMatch, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, nil
@@ -661,7 +669,7 @@ func SearchWorkspaceTextIndexed(idx *FileIndex, root, query string, maxResults i
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				if atomic.LoadInt64(&totalHits) >= int64(maxResults) {
+				if ctx.Err() != nil || atomic.LoadInt64(&totalHits) >= int64(maxResults) {
 					return
 				}
 				rel := relPaths[i]

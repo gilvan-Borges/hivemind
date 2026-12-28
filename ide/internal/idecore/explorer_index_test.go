@@ -1,6 +1,7 @@
 package idecore
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -155,5 +156,23 @@ func TestFileIndexInvalidateCoalescesBursts(t *testing.T) {
 	}
 	if got := walks.Load(); got != 2 {
 		t.Fatalf("200 Invalidate em rajada deveriam custar 1 varredura extra (2 no total), custaram %d", got)
+	}
+}
+
+// Uma busca substituída tem de parar, não ler o projeto inteiro.
+func TestSearchWorkspaceTextStopsWhenCanceled(t *testing.T) {
+	root := t.TempDir()
+	writeIndexFixture(t, root, "a.txt", "b.txt")
+	idx := NewFileIndex()
+
+	got, err := SearchWorkspaceTextContext(context.Background(), idx, root, "x", 10)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("busca normal deveria achar 2 linhas: %v %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err = SearchWorkspaceTextContext(ctx, idx, root, "x", 10)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("busca cancelada não deveria ler arquivos: %v %v", got, err)
 	}
 }

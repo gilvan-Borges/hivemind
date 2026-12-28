@@ -50,6 +50,8 @@ type App struct {
 	gitGen              uint64
 	gitCalls            map[string]gitCall
 	inline              cancelSlots
+	search              cancelSlots
+	rejectHook          sync.Once
 	watcherMu           sync.Mutex
 	watchers            map[string]*idecore.FileWatcher
 	openMu              sync.Mutex
@@ -331,6 +333,7 @@ func (a *App) shutdown(_ context.Context) {
 	}
 	a.CancelInlineAI()
 	a.term.cancelAll()
+	a.search.cancelAll()
 	a.watcherMu.Lock()
 	for _, w := range a.watchers {
 		if w != nil {
