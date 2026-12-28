@@ -243,11 +243,16 @@ func startOfNextDay(day string, loc *time.Location) (time.Time, bool) {
 	}
 	t := time.Date(d.Year(), d.Month(), d.Day()+1, 0, 0, 0, 0, loc)
 	// Onde o horário de verão começa à meia-noite, 00:00 não existe e
-	// time.Date pode cair ainda no dia anterior.
-	for t.Format(routineDayLayout) <= day {
+	// time.Date pode cair ainda no dia anterior. O limite de dois dias evita um
+	// laço infinito com uma data absurda em routines.json (depois de 9999 a
+	// comparação de texto deixa de valer).
+	for i := 0; i < 96; i++ {
+		if t.Format(routineDayLayout) > day {
+			return t, true
+		}
 		t = t.Add(30 * time.Minute)
 	}
-	return t, true
+	return time.Time{}, false
 }
 
 // ClaimDue marks at most one enabled routine whose next fire is at or before now.

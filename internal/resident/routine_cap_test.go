@@ -97,3 +97,12 @@ func TestStartOfNextDayAcrossMissingMidnight(t *testing.T) {
 		t.Fatalf("início do dia: %s", got)
 	}
 }
+
+// O dia vem de routines.json: uma data no fim da faixa não pode travar o laço.
+func TestStartOfNextDayRejectsOutOfRangeDate(t *testing.T) {
+	for _, day := range []string{"9999-12-31", "lixo", ""} {
+		if got, ok := startOfNextDay(day, time.UTC); ok {
+			t.Fatalf("%q devolveu %s", day, got)
+		}
+	}
+}
