@@ -49,15 +49,22 @@ func TestFileIndexRefreshIsSingleFlight(t *testing.T) {
 	}
 	<-entered // a primeira varredura começou e está presa no hook.
 
-	// Dá tempo de as outras 19 chegarem e se pendurarem no voo em curso.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	// Espera as outras 19 se pendurarem no voo em curso.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
 		idx.mu.RLock()
 		fl := idx.flights[normalizeRootKey(root)]
-		dirty := fl != nil && fl.dirty
+		waiting := 0
+		if fl != nil {
+			waiting = fl.waiters
+		}
 		idx.mu.RUnlock()
-		if dirty {
+		if waiting == callers-1 {
 			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatalf("só %d de %d chamadas esperaram a varredura em curso", waiting, callers-1)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

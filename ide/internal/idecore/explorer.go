@@ -290,8 +290,9 @@ type FileIndex struct {
 }
 
 type indexFlight struct {
-	dirty bool
-	done  chan struct{}
+	waiters int // chamadas que se penduraram neste voo
+	dirty   bool
+	done    chan struct{}
 }
 
 // NewFileIndex constructs an empty FileIndex.
@@ -335,6 +336,7 @@ func (f *FileIndex) Refresh(root string) error {
 	}
 	if fl := f.flights[key]; fl != nil {
 		fl.dirty = true
+		fl.waiters++
 		done := fl.done
 		f.mu.Unlock()
 		<-done
