@@ -47,4 +47,20 @@ describe("setHtmlIfChanged", () => {
     expect(setHtmlIfChanged(el, "x")).toBe(true);
     expect(el.writes).toBe(2);
   });
+
+  it("uma escrita que lança não fica memorizada: a próxima chamada escreve", () => {
+    let html = "";
+    let fail = true;
+    const el = {
+      get innerHTML() { return html; },
+      set innerHTML(v: string) {
+        if (fail) throw new Error("NotFoundError");
+        html = v;
+      },
+    };
+    expect(() => setHtmlIfChanged(el, "x")).toThrow();
+    fail = false;
+    expect(setHtmlIfChanged(el, "x")).toBe(true);
+    expect(el.innerHTML).toBe("x");
+  });
 });

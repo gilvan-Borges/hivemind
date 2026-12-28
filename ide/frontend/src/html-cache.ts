@@ -19,8 +19,10 @@ const lastWritten = new WeakMap<object, string>();
 export function setHtmlIfChanged(el: HtmlTarget, html: string, signature = ""): boolean {
   const key = signature ? `${signature}\u0000${html}` : html;
   if (lastWritten.get(el) === key) return false;
-  lastWritten.set(el, key);
+  // Memoriza só depois de escrever: se a troca do DOM lançar (ex.: um handler de
+  // blur que mexe no mesmo contêiner), a próxima chamada escreve de novo.
   el.innerHTML = html;
+  lastWritten.set(el, key);
   return true;
 }
 

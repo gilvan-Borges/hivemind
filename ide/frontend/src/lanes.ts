@@ -415,7 +415,15 @@ export function renderLaneBarOnly() {
       </div>
     `;
     }).join("");
-  if (bar && setHtmlIfChanged(bar, barHtml)) {
+  // Renomeação em andamento: trocar o DOM dispararia o blur do input no meio da
+  // escrita (gravando um nome pela metade e lançando NotFoundError no Chromium).
+  // A barra é redesenhada quando a edição termina.
+  const renameInput = bar?.querySelector<HTMLInputElement>("#lane-rename-input");
+  const isRenaming = Boolean(
+    renameInput && document.activeElement === renameInput &&
+    renameInput.closest<HTMLElement>("[data-lane]")?.dataset.lane === editingLaneId,
+  );
+  if (bar && !isRenaming && setHtmlIfChanged(bar, barHtml)) {
     if (editingLaneId) {
       const activeEditId = editingLaneId;
       const input = document.getElementById("lane-rename-input") as HTMLInputElement | null;
