@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -121,6 +122,40 @@ func TestRecordQAStallNotFiredByRealFixes(t *testing.T) {
 	}
 	if got := r.recordQAStall(context.Background()); got == "" {
 		t.Fatal("entrega imutável deveria interromper o ciclo")
+	}
+}
+
+type failingDiffGit struct{ gitx.Local }
+
+func (g failingDiffGit) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	if len(args) > 0 && args[0] == "diff" {
+		return "", errors.New("git diff falhou")
+	}
+	return g.Local.Run(ctx, dir, args...)
+}
+
+func (g failingDiffGit) Status(ctx context.Context, dir string) (string, error) {
+	if strings.HasSuffix(dir, "ilegivel") {
+		return "", errors.New("git status falhou")
+	}
+	return g.Local.Status(ctx, dir)
+}
+
+// Um git diff que falha não prova que a entrega está igual, nem um status que
+// falha prova que o sub-repositório está vazio.
+func TestWorktreeFingerprintGitErrorIsUnknown(t *testing.T) {
+	_, r := fingerprintRepo(t)
+	r.Git = failingDiffGit{}
+	first := r.worktreeContentHash(context.Background())
+	time.Sleep(time.Millisecond)
+	if second := r.worktreeContentHash(context.Background()); first == "" || first == second {
+		t.Fatalf("erro do diff tratado como conteúdo igual: %q %q", first, second)
+	}
+	nested := gitx.NestedWorktree{WorktreeDir: "/caminho/ilegivel"}
+	nested.RelPath = "sub"
+	r.nestedWorktrees = []gitx.NestedWorktree{nested}
+	if st, err := r.worktreeStatus(context.Background()); err != nil || st == "" {
+		t.Fatalf("status desconhecido tratado como vazio: %q %v", st, err)
 	}
 }
 

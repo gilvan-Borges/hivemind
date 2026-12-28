@@ -38,7 +38,8 @@ func TestEmitEventStageOnlyOnChangeForPartials(t *testing.T) {
 	expect("troca de autor", "stage:qa text:qa stage:dev text:dev")
 	r.emitEvent(text("dev", false), labels)
 	r.emitEvent(text("dev", true), labels)
-	expect("evento completo sempre emite", "stage:dev text:dev text:dev")
+	r.emitEvent(text("dev", true), labels)
+	expect("evento completo emite e o delta seguinte também", "stage:dev text:dev stage:dev text:dev text:dev")
 
 	r.resetTurnState("", "", nil, context.Background())
 	kinds = nil

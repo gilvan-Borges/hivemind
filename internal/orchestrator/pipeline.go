@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -623,6 +624,8 @@ func (r *Runner) worktreeStatus(ctx context.Context) (string, error) {
 	for _, nw := range r.nestedWorktrees {
 		subSt, subErr := r.Git.Status(ctx, nw.WorktreeDir)
 		if subErr != nil {
+			// Desconhecido não é "vazio".
+			parts = append(parts, "["+nw.RelPath+"]\n(git status indisponível)")
 			continue
 		}
 		if entries := statusEntries(subSt); entries != "" {
@@ -707,15 +710,20 @@ func hashWorktree(ctx context.Context, h io.Writer, g gitx.Git, root string, bud
 	head, headErr := g.Run(ctx, root, "rev-parse", "HEAD")
 	diffArgs := []string{"diff", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "-U0"}
 	var diff string
+	var diffErr error
 	if headErr == nil {
-		diff, _ = g.Run(ctx, root, append(diffArgs, "HEAD")...)
+		diff, diffErr = g.Run(ctx, root, append(diffArgs, "HEAD")...)
 	} else {
 		// Repositório ainda sem commit: índice e worktree separados.
-		staged, _ := g.Run(ctx, root, append(diffArgs, "--cached")...)
-		unstaged, _ := g.Run(ctx, root, diffArgs...)
-		head, diff = "", staged+"\x00"+unstaged
+		staged, stagedErr := g.Run(ctx, root, append(diffArgs, "--cached")...)
+		unstaged, unstagedErr := g.Run(ctx, root, diffArgs...)
+		head, diff, diffErr = "", staged+"\x00"+unstaged, errors.Join(stagedErr, unstagedErr)
 	}
-	untracked, _ := g.Run(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+	untracked, lsErr := g.Run(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+	if diffErr != nil || lsErr != nil {
+		// Conteúdo desconhecido: o hash não pode coincidir com o anterior.
+		fmt.Fprintf(h, "erro\x00%d\x00", time.Now().UnixNano())
+	}
 	fmt.Fprintf(h, "%s\x00%s\x00", head, diff)
 	for _, rel := range strings.Split(untracked, "\x00") {
 		if rel == "" || strings.HasPrefix(rel, hiveStateDir) {
