@@ -83,6 +83,29 @@ done
 	waitProcessGone(t, pidFile)
 }
 
+// O filho escreve sem ler o prompt: com o stdin também cheio, a parada tem de
+// destravar a escrita do prompt.
+func TestInvokeAgyStreamStopUnblocksPendingStdin(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	bin := writeFakeStreamCLI(t, dir, `echo $$ > "`+pidFile+`"
+while :; do
+  echo '{"event":"step_update","step_update":{"text_delta":"linha de teste"}}'
+done
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	started := time.Now()
+	_, code, err := invokeAgyStreamWithEnv(ctx, bin, dir, nil, strings.Repeat("p", 1<<20), nil, false, func(string) bool { return false })
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("parada levou %s com o prompt ainda sendo escrito", elapsed)
+	}
+	if err != nil || code != -1 {
+		t.Fatalf("parada pelo consumidor deve devolver (-1, nil); veio (%d, %v)", code, err)
+	}
+	waitProcessGone(t, pidFile)
+}
+
 // O mesmo pelo caminho público: o consumidor do iterador sai no primeiro delta.
 func TestAgyStreamStopsProcessWhenConsumerBreaks(t *testing.T) {
 	dir := t.TempDir()

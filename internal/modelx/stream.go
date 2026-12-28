@@ -248,7 +248,14 @@ func invokeAgyStreamWithEnv(ctx context.Context, bin, dir string, args []string,
 	}
 	streamDone := make(chan error, 1)
 	go func() {
-		streamDone <- readCLIStream(stdout, maxCLILine, handleLine)
+		err := readCLIStream(stdout, maxCLILine, handleLine)
+		if err != nil {
+			// O consumidor parou (errStopCLIStream) ou a leitura falhou:
+			// ninguém mais lê o stdout. Encerra o filho já aqui, porque a
+			// escrita do prompt no stdin pode ainda estar esperando por ele.
+			stopCmd()
+		}
+		streamDone <- err
 	}()
 	if stdinPipe != nil {
 		_, werr := io.Copy(stdinPipe, strings.NewReader(stdinText))
@@ -261,11 +268,6 @@ func invokeAgyStreamWithEnv(ctx context.Context, bin, dir string, args []string,
 	}
 	// Drenar stdout ANTES do Wait (mesma regra do invokeAgyWithEnv).
 	rdErr := <-streamDone
-	if rdErr != nil {
-		// O consumidor parou (errStopCLIStream) ou a leitura falhou: ninguém
-		// mais lê o stdout, então o filho é encerrado antes do Wait.
-		stopCmd()
-	}
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return stderr.String(), -1, ctx.Err()
