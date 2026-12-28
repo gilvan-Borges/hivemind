@@ -1,9 +1,10 @@
 import type { AgentRuntime, ChatMessage, FileNode, GitHubStatus, GitHubSyncEvent, ProjectInfo, ProjectWorkspaceContext, TeamLane } from "./types";
 import { chipForAgent, describeModelRoute, exactTokens, formatMicroUsd, matchAgentRuntime, safeImageSrc } from "./utils";
 import { renderRightPane, renderTokenBar, scheduleChatFlush } from "./chat";
-import { sanitizeAssistantText } from "./chat-timeline";
+import { appendSanitizedChunk, sanitizeAssistantText } from "./chat-timeline";
 import { renderEditorBody, renderEditorTabs } from "./editor";
 import { queueFileSystemRefresh, renderLeftSidebar, updateTeamStatusPills } from "./explorer";
+import { forgetProjectTabStates } from "./cm-editor";
 import { appendGitProgress, loadGitHubPRs, refreshDiffs, refreshDiffsAndSummarize, updateGitActivityBadge } from "./git";
 import { initInlineAIHooks, refreshInlineAIStatus } from "./inline-ai";
 import { activeLane, createLane, ensureThinkingTicker, findActiveThinking, isCurrentTurnSolo, markThinkingDone, markToolsDone, renderLaneBarOnly, stopLaneRunningAgents, syncDynamicDevsInLane, syncStageAgents, updateAgentStatus } from "./lanes";
@@ -43,6 +44,36 @@ function stampStreamingModel(lane: TeamLane, ag: AgentRuntime) {
   tail.modelLabel = chip.label;
   tail.modelProvider = chip.providerLabel;
   tail.modelFullId = chip.fullId;
+}
+
+function refreshAgentPanels(includeMissionBoard: boolean) {
+  if (includeMissionBoard) updateMissionBoardIfOpen();
+  if (state.sidebarView === "team" && state.showLeftSidebar) {
+    updateTeamStatusPills();
+  }
+}
+
+let agentPanelsRaf = 0;
+let agentPanelsMissionPending = false;
+let laneBarRaf = 0;
+
+function scheduleAgentPanelsRefresh(includeMissionBoard: boolean) {
+  if (includeMissionBoard) agentPanelsMissionPending = true;
+  if (agentPanelsRaf) return;
+  agentPanelsRaf = requestAnimationFrame(() => {
+    agentPanelsRaf = 0;
+    const mission = agentPanelsMissionPending;
+    agentPanelsMissionPending = false;
+    refreshAgentPanels(mission);
+  });
+}
+
+function scheduleLaneBarRefresh() {
+  if (laneBarRaf) return;
+  laneBarRaf = requestAnimationFrame(() => {
+    laneBarRaf = 0;
+    renderLaneBarOnly();
+  });
 }
 
 export async function boot() {
@@ -388,7 +419,7 @@ export async function boot() {
         };
         const pendingChief = !ev.partial ? findPendingChiefInTurn() : undefined;
         if (last && last.kind === "chief" && last.label === msgLabel && ev.partial && !last.tokens) {
-          last.text = sanitizeAssistantText(`${last.text}${sanitized}`);
+          last.text = appendSanitizedChunk(last, sanitized);
           stampChiefModel(last, ag);
           if (!last.text) lane.messages.pop();
         } else if (!ev.partial && pendingChief) {
@@ -514,14 +545,22 @@ export async function boot() {
       return;
     }
 
-    if (lane.id === activeLane()?.id || state.splitLaneIds.includes(lane.id)) {
+    // Tokens de texto parciais chegam dezenas de vezes por segundo: os painéis
+    // de agentes (Mission Control + pills da sidebar) são coalescidos em um
+    // único refresh por frame em vez de reconstruídos a cada token.
+    const isStreamTick = ev.kind === "text" && Boolean(ev.partial);
+    const inActiveView = lane.id === activeLane()?.id || state.splitLaneIds.includes(lane.id);
+    if (inActiveView) {
       scheduleChatFlush();
-      updateMissionBoardIfOpen();
-    } else {
+    } else if (!isStreamTick) {
       renderLaneBarOnly();
+    } else {
+      scheduleLaneBarRefresh();
     }
-    if (state.sidebarView === "team" && state.showLeftSidebar) {
-      updateTeamStatusPills();
+    if (isStreamTick) {
+      scheduleAgentPanelsRefresh(inActiveView);
+    } else {
+      refreshAgentPanels(inActiveView);
     }
   });
 
@@ -911,6 +950,9 @@ export function applyProject(proj: ProjectInfo, inNewTab = true) {
     state.projectTabs.push(newCtx);
   } else {
     const idx = state.projectTabs.findIndex((p) => p.id === state.activeProjectId);
+    // O projeto novo herda o id da aba: os estados do editor do projeto
+    // substituído não podem ser reaproveitados por um arquivo de mesmo caminho.
+    forgetProjectTabStates(state.activeProjectId);
     if (idx >= 0) state.projectTabs[idx] = newCtx;
     else state.projectTabs.push(newCtx);
   }

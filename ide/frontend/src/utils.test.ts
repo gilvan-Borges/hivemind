@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRuntime, RunMode } from "./types";
-import { chipForAgent, cursorToolPhrase, describeModelRoute, escapeHtml, exactTokens, formatElapsedDuration, formatMicroUsd, formatTokens, reasonPhrase, runModeLabel, shouldExpandChat, splitAssistantBlocks, updateAgentRuntimeStatus } from "./utils";
+import { MAX_DRAFT_IMAGES, chipForAgent, cursorToolPhrase, describeModelRoute, escapeHtml, exactTokens, formatElapsedDuration, formatMicroUsd, formatTokens, imageSlotsAvailable, reasonPhrase, runModeLabel, shouldExpandChat, splitAssistantBlocks, updateAgentRuntimeStatus } from "./utils";
 
 describe("reasonPhrase", () => {
   it("traduz os códigos de motivo do Jev", () => {
@@ -234,5 +234,17 @@ describe("shouldExpandChat", () => {
 describe("runModeLabel", () => {
   it("inclui modo race", () => {
     expect(runModeLabel("race")).toBe("Race (Candidatos)");
+  });
+});
+
+describe("imageSlotsAvailable", () => {
+  it("conta as leituras em voo contra o limite de anexos", () => {
+    expect(imageSlotsAvailable(0, 0)).toBe(MAX_DRAFT_IMAGES);
+    expect(imageSlotsAvailable(5, 2)).toBe(1);
+    expect(imageSlotsAvailable(6, 2)).toBe(0);
+    // Dois drops seguidos de 8 imagens: o segundo não ganha nenhuma vaga.
+    expect(imageSlotsAvailable(0, 8)).toBe(0);
+    expect(imageSlotsAvailable(9, 3)).toBe(0);
+    expect(imageSlotsAvailable(-1, -4, 3)).toBe(3);
   });
 });

@@ -29,6 +29,8 @@ type Server struct {
 	boxMu         sync.Mutex
 	cfg           Config
 	srv           *http.Server
+	srvCancel     context.CancelFunc // cancela o contexto-base das requisições do srv atual
+	streamGate    chan struct{}      // fechado quando as sessões pareadas deixam de valer
 	port          int
 	urls          []string
 	host          string
@@ -86,12 +88,18 @@ func (s *Server) Start() error {
 	}
 	s.port = ln.Addr().(*net.TCPAddr).Port
 	s.urls = joinURLs(DetectAddrs(), s.port)
+	// Contexto-base próprio: Shutdown não interrompe handlers ativos, e o SSE
+	// só sai do laço quando o contexto da requisição termina. Stop cancela
+	// este contexto para derrubar os streams na hora.
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	srv := &http.Server{
 		Handler:           s.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 	}
 	s.srv = srv
+	s.srvCancel = baseCancel
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Printf("remote bridge: %v", err)
@@ -104,14 +112,47 @@ func (s *Server) Start() error {
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	srv := s.srv
+	baseCancel := s.srvCancel
 	s.srv = nil
+	s.srvCancel = nil
 	s.mu.Unlock()
 	if srv == nil {
 		return nil
 	}
+	// Primeiro encerra os handlers de longa duração (SSE); sem isso o Shutdown
+	// esperava os 3 s inteiros e o telefone continuava recebendo eventos.
+	if baseCancel != nil {
+		baseCancel()
+	}
 	shutdownCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	err := srv.Shutdown(shutdownCtx)
+	if err != nil {
+		// Algum handler não saiu a tempo: fecha as conexões à força.
+		_ = srv.Close()
+	}
+	return err
+}
+
+// currentStreamGate devolve o canal que encerra os streams SSE dos aparelhos
+// pareados. Quem abre um stream captura o canal ANTES de validar o quadro: se
+// a sessão for invalidada depois disso, o canal capturado já estará fechado.
+func (s *Server) currentStreamGate() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.streamGate == nil {
+		s.streamGate = make(chan struct{})
+	}
+	return s.streamGate
+}
+
+// dropStreamsLocked encerra os streams SSE abertos com as credenciais que
+// acabaram de ser invalidadas (rotação ou novo pareamento). Exige s.mu.
+func (s *Server) dropStreamsLocked() {
+	if s.streamGate != nil {
+		close(s.streamGate)
+		s.streamGate = nil
+	}
 }
 
 // SnapshotConfig returns the persisted view. The raw session token is never included.
@@ -148,6 +189,7 @@ func (s *Server) RotateSession() (Config, error) {
 	s.mu.Lock()
 	s.cfg = cfg
 	s.offer = nil
+	s.dropStreamsLocked()
 	s.mu.Unlock()
 	return cfg, nil
 }
@@ -595,11 +637,15 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	connected, _ := json.Marshal(map[string]bool{"ok": true})
 	s.writeStream(w, fl, r, StreamEvent{Type: "connected", Data: connected})
 
+	// gate é nil fora do LAN (chamada in-process): um canal nil nunca dispara.
+	gate, _ := r.Context().Value(streamGateKey{}).(<-chan struct{})
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-gate:
 			return
 		case ev, ok := <-ch:
 			if !ok {

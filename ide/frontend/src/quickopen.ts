@@ -1,6 +1,7 @@
 import { fileBadge, icons } from "./icons";
 import type { CommandAction } from "./types";
 import { escapeHtml } from "./utils";
+import { createRequestSequencer } from "./request-seq";
 import { openFolderDialog, refreshSessions } from "./boot";
 import { renderComposerModeBar } from "./chat";
 import { openEditorFind, openFileInEditor, renderEditorBody } from "./editor";
@@ -14,6 +15,7 @@ import { openMissionControlTab, openTeamConfigTab, openTeamMemoryFile } from "./
 import { renderTerminalDrawer, runTerminalCommand, toggleTerminal } from "./terminal";
 
 export let quickOpenTimer = 0;
+const quickOpenSearchSeq = createRequestSequencer();
 
 export function getCommandActions(): CommandAction[] {
   return [
@@ -121,6 +123,8 @@ export function renderQuickOpenModal() {
   });
   input?.addEventListener("input", () => {
     const val = input.value;
+    // Qualquer digitação torna obsoleta a busca que ainda está em voo.
+    quickOpenSearchSeq.invalidate();
     if (!isCmd && val.startsWith(">")) {
       state.quickOpen.mode = "commands";
       state.quickOpen.query = val.slice(1);
@@ -137,7 +141,12 @@ export function renderQuickOpenModal() {
     if (quickOpenTimer) window.clearTimeout(quickOpenTimer);
     quickOpenTimer = window.setTimeout(async () => {
       if (!state.project) return;
-      const res = await api()?.SearchFiles(state.project.root, state.quickOpen.query);
+      // As buscas podem resolver fora de ordem: só a mais recente é aplicada.
+      const token = quickOpenSearchSeq.next();
+      const root = state.project.root;
+      const res = await api()?.SearchFiles(root, state.quickOpen.query);
+      if (!quickOpenSearchSeq.isCurrent(token) || state.project?.root !== root) return;
+      if (!state.quickOpen.open || state.quickOpen.mode === "commands") return;
       state.quickOpen.results = res || [];
       renderQuickOpenList();
     }, 45);

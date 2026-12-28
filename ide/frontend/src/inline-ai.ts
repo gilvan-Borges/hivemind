@@ -7,6 +7,7 @@ import type { FileDiff } from "./types";
 import { escapeHtml } from "./utils";
 import {
   activeEditorView,
+  editorTabKey,
   clearGhostText,
   clearInlineDiffHunks,
   getCursorContext,
@@ -17,7 +18,7 @@ import {
   syncCodeMirrorDoc,
   type InlineDiffHunkDecor,
 } from "./cm-editor";
-import { parseDiffHunks, type DiffHunkParsed } from "./editor";
+import { parseDiffHunks, syncActiveTabDirtyUI, type DiffHunkParsed } from "./editor";
 import { refreshDiffs } from "./git";
 import { updateStatusBar } from "./shell";
 import { api, setStatus, state, toast, toastError } from "./state";
@@ -471,7 +472,8 @@ async function rejectInlineHunk(relPath: string, hunk: DiffHunkParsed): Promise<
     if (fresh !== null && tab) {
       tab.content = fresh;
       tab.dirty = false;
-      syncCodeMirrorDoc(relPath, fresh);
+      syncCodeMirrorDoc(editorTabKey(state.activeProjectId, relPath), fresh);
+      if (state.activeEditorPath === relPath) syncActiveTabDirtyUI(tab);
     }
     setStatus(`Bloco rejeitado e revertido em ${relPath}.`);
     await syncEditorInlineReview(relPath);
@@ -535,7 +537,8 @@ export function renderEditorReviewBar(): void {
       if (fresh !== null) {
         activeTab.content = fresh;
         activeTab.dirty = false;
-        syncCodeMirrorDoc(relPath, fresh);
+        syncCodeMirrorDoc(editorTabKey(state.activeProjectId, relPath), fresh);
+        if (state.activeEditorPath === relPath) syncActiveTabDirtyUI(activeTab);
       }
       setStatus(`Alterações descartadas em ${relPath}.`);
       await syncEditorInlineReview(relPath);

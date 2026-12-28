@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"iter"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -393,18 +396,20 @@ func (r *Runner) newDynamicContextReminderCallback(adkName string, a team.Agent,
 
 		worktreeEmpty := false
 		var worktreeStatus string
-		var worktreeDiffHash string
+		worktreeUnchanged := false
 		if r.Git != nil && r.deliveryRoot != "" && (qa || a.Role == team.RoleDeveloper) {
 			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			st, dHash, ok := r.worktreeFingerprint(checkCtx)
-			cancel()
-			if ok {
+			if st, err := r.worktreeStatus(checkCtx); err == nil {
 				worktreeStatus = st
-				worktreeDiffHash = dHash
-				if worktreeStatus == "" {
-					worktreeEmpty = true
+				worktreeEmpty = st == ""
+				// O hash lê o conteúdo da entrega; só interessa ao QA que já
+				// reprovou e encontrou o mesmo status.
+				if qa && r.qaHasLastStatus && r.qaLoopIter > 0 && !worktreeEmpty && st == r.qaLastStatus {
+					h := r.worktreeContentHash(checkCtx)
+					worktreeUnchanged = h != "" && h == r.qaLastDiffHash
 				}
 			}
+			cancel()
 		}
 
 		// Tudo passa pelo mesmo filtro: um bloco idêntico que ainda está no
@@ -433,7 +438,7 @@ func (r *Runner) newDynamicContextReminderCallback(adkName string, a team.Agent,
 		}
 		if qa && worktreeEmpty {
 			add("[ESTADO DA WORKTREE: VAZIA]", "[ESTADO DA WORKTREE: VAZIA]\nNenhum arquivo foi criado ou modificado na worktree (git status vazio). Se a tarefa exige código/alterações e não há nada implementado, chame qa_request_changes IMEDIATAMENTE em 1 único turno listando os arquivos/classes concretos que o Dev precisa criar, sem gastar turnos explorando o repositório inteiro.")
-		} else if qa && r.qaHasLastStatus && r.qaLoopIter > 0 && worktreeStatus == r.qaLastStatus && worktreeDiffHash != "" && worktreeDiffHash == r.qaLastDiffHash {
+		} else if worktreeUnchanged {
 			add("[WORKTREE INALTERADA DESDE A ÚLTIMA REPROVAÇÃO]", "[WORKTREE INALTERADA DESDE A ÚLTIMA REPROVAÇÃO]\nNenhum arquivo foi modificado pelo Dev desde o último qa_request_changes. NÃO reexecute a suíte inteira de testes no código idêntico: verifique a justificativa do Dev — se ele demonstrou com evidência que seu apontamento anterior estava incorreto, chame qa_approve; caso contrário, chame qa_request_changes imediatamente em 1 turno.")
 		}
 		if a.Role == team.RoleDeveloper && worktreeStatus != "" {
@@ -603,47 +608,150 @@ func (r *Runner) nestedWorktreesPromptHint() string {
 	return "Sub-repositórios Git independentes montados nesta worktree: " + strings.Join(parts, ", ") + ". Leia/edite pelos caminhos relativos normalmente; commit, push e PR por repositório serão executados após aprovação do QA."
 }
 
-func (r *Runner) compositeStatus(ctx context.Context) (string, error) {
+// worktreeStatus returns the short status of the delivery worktree plus the
+// nested ones, without the "## branch" headers: an empty string means nothing
+// was created or modified.
+func (r *Runner) worktreeStatus(ctx context.Context) (string, error) {
 	st, err := r.Git.Status(ctx, r.deliveryRoot)
 	if err != nil {
 		return "", err
 	}
-	if len(r.nestedWorktrees) == 0 {
-		return st, nil
+	parts := make([]string, 0, 1+len(r.nestedWorktrees))
+	if entries := statusEntries(st); entries != "" {
+		parts = append(parts, entries)
 	}
-	var b strings.Builder
-	b.WriteString(st)
 	for _, nw := range r.nestedWorktrees {
 		subSt, subErr := r.Git.Status(ctx, nw.WorktreeDir)
-		if subErr != nil || strings.TrimSpace(subSt) == "" {
+		if subErr != nil {
 			continue
 		}
-		b.WriteString("\n[")
-		b.WriteString(nw.RelPath)
-		b.WriteString("]\n")
-		b.WriteString(subSt)
+		if entries := statusEntries(subSt); entries != "" {
+			parts = append(parts, "["+nw.RelPath+"]\n"+entries)
+		}
 	}
-	return b.String(), nil
+	return strings.Join(parts, "\n"), nil
 }
 
-// worktreeFingerprint returns the trimmed composite status and a sha256 hex
-// digest of git diff in the delivery worktree so consecutive QA rounds can
-// distinguish real edits inside already-modified files from an untouched tree.
+// statusEntries keeps only the file entries of `git status --short --branch`.
+// Untracked files under .hivemind/ are HiveMind's own state, never part of a
+// delivery (see gitx.CommitAll).
+func statusEntries(st string) string {
+	var kept []string
+	for _, line := range strings.Split(st, "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "?? "+hiveStateDir) {
+			continue
+		}
+		kept = append(kept, strings.TrimRight(line, "\r"))
+	}
+	return strings.Join(kept, "\n")
+}
+
+const hiveStateDir = ".hivemind/"
+
+// worktreeFingerprint returns the worktree status and a hash of the delivered
+// content, so consecutive QA rounds can distinguish real edits (also inside
+// already-modified or untracked files) from an untouched tree.
 func (r *Runner) worktreeFingerprint(ctx context.Context) (string, string, bool) {
 	if r.Git == nil || r.deliveryRoot == "" {
 		return "", "", false
 	}
-	st, err := r.compositeStatus(ctx)
+	status, err := r.worktreeStatus(ctx)
 	if err != nil {
 		return "", "", false
 	}
-	status := strings.TrimSpace(st)
-	var diffHash string
-	if diff, dErr := safeGitDiff(r.Git, ctx, r.deliveryRoot); dErr == nil {
-		sum := sha256.Sum256([]byte(diff))
-		diffHash = fmt.Sprintf("%x", sum[:8])
+	return status, r.worktreeContentHash(ctx), true
+}
+
+const (
+	// Arquivos não rastreados até este tamanho entram no hash pelo conteúdo;
+	// acima dele, ou esgotado o orçamento total, por tamanho e mtime.
+	fingerprintMaxFileBytes  = 1 << 20
+	fingerprintMaxTotalBytes = 32 << 20
+)
+
+// worktreeContentHash digests HEAD, the full diff against it and the untracked
+// files of every delivery root. When the content cannot be read in time the
+// result matches no other hash: an unknown state must not count as "unchanged",
+// or a real fix would end the Dev→QA loop.
+func (r *Runner) worktreeContentHash(ctx context.Context) string {
+	roots := []string{r.deliveryRoot}
+	for _, nw := range r.nestedWorktrees {
+		roots = append(roots, nw.WorktreeDir)
 	}
-	return status, diffHash, true
+	h := sha256.New()
+	budget := int64(fingerprintMaxTotalBytes)
+	for _, root := range roots {
+		if !hashWorktree(ctx, h, r.Git, root, &budget) {
+			// Implementação de Git sem Run: resta o resumo do Diff.
+			diff, err := safeGitDiff(r.Git, ctx, root)
+			if err != nil {
+				return ""
+			}
+			fmt.Fprintf(h, "stat\x00%s\x00", diff)
+		}
+	}
+	if ctx.Err() != nil {
+		return fmt.Sprintf("indisponivel-%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)[:8])
+}
+
+// hashWorktree writes the content of one worktree into h. It returns false,
+// having written nothing, when g does not support Run.
+func hashWorktree(ctx context.Context, h io.Writer, g gitx.Git, root string, budget *int64) (supported bool) {
+	defer func() {
+		if recover() != nil {
+			supported = false
+		}
+	}()
+	head, headErr := g.Run(ctx, root, "rev-parse", "HEAD")
+	diffArgs := []string{"diff", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "-U0"}
+	var diff string
+	if headErr == nil {
+		diff, _ = g.Run(ctx, root, append(diffArgs, "HEAD")...)
+	} else {
+		// Repositório ainda sem commit: índice e worktree separados.
+		staged, _ := g.Run(ctx, root, append(diffArgs, "--cached")...)
+		unstaged, _ := g.Run(ctx, root, diffArgs...)
+		head, diff = "", staged+"\x00"+unstaged
+	}
+	untracked, _ := g.Run(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+	fmt.Fprintf(h, "%s\x00%s\x00", head, diff)
+	for _, rel := range strings.Split(untracked, "\x00") {
+		if rel == "" || strings.HasPrefix(rel, hiveStateDir) {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		fmt.Fprintf(h, "%s\x00", rel)
+		hashUntrackedFile(h, filepath.Join(root, filepath.FromSlash(rel)), budget)
+	}
+	return true
+}
+
+func hashUntrackedFile(h io.Writer, path string, budget *int64) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return
+	}
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		target, _ := os.Readlink(path)
+		fmt.Fprintf(h, "link\x00%s\x00", target)
+		return
+	case !info.Mode().IsRegular():
+		return
+	}
+	fmt.Fprintf(h, "%o\x00%d\x00", info.Mode().Perm(), info.Size())
+	if info.Size() <= fingerprintMaxFileBytes && info.Size() <= *budget {
+		if data, err := os.ReadFile(path); err == nil {
+			*budget -= int64(len(data))
+			_, _ = h.Write(data)
+			return
+		}
+	}
+	fmt.Fprintf(h, "%d\x00", info.ModTime().UnixNano())
 }
 
 func safeGitDiff(g interface {

@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -71,11 +71,17 @@ type Client struct {
 	online   bool
 	lastErr  string
 
-	started   bool
-	cancel    context.CancelFunc
-	ring      *eventRing
-	http      *http.Client
-	refreshMu sync.Mutex
+	started bool
+	cancel  context.CancelFunc
+	// linkCancel encerra o único poller de código de vínculo em andamento.
+	linkCancel context.CancelFunc
+	// linkPollEvery só é alterado por testes, antes do primeiro poller.
+	linkPollEvery time.Duration
+	// lastEventAt (UnixNano) é o último evento enfileirado na sessão atual.
+	lastEventAt atomic.Int64
+	ring        *eventRing
+	http        *http.Client
+	refreshMu   sync.Mutex
 
 	rpcMu     sync.Mutex
 	rpcSeen   map[string]struct{}
@@ -122,6 +128,7 @@ func (c *Client) Stop() {
 	if c == nil {
 		return
 	}
+	c.stopLinkPoll()
 	c.stopLoop()
 }
 
@@ -231,6 +238,7 @@ func (c *Client) Logout(ctx context.Context) (Status, error) {
 	c.online = false
 	err := save(c.opt.ConfigPath, c.cfg)
 	c.mu.Unlock()
+	c.stopLinkPoll()
 	c.stopLoop()
 	if refresh != "" && base != "" {
 		_ = c.do(ctx, http.MethodPost, base, "/api/v1/auth/logout", "", map[string]string{"refreshToken": refresh}, nil)
@@ -327,7 +335,7 @@ func (c *Client) CreateLinkCode(ctx context.Context) (LinkCode, error) {
 	if err != nil {
 		return LinkCode{}, err
 	}
-	go c.pollLink(out.Code)
+	c.startLinkPoll(out.Code)
 	return LinkCode{Code: out.Code, ExpiresAt: out.ExpiresAt, URI: out.URI, QRDataURL: qr}, nil
 }
 
@@ -387,6 +395,7 @@ func (c *Client) Unlink(ctx context.Context) (Status, error) {
 	c.lastErr = ""
 	err := save(c.opt.ConfigPath, c.cfg)
 	c.mu.Unlock()
+	c.stopLinkPoll()
 	c.stopLoop()
 	if err != nil {
 		return c.Status(), err
@@ -435,9 +444,42 @@ func (c *Client) adopt(token string, dev deviceJSON) error {
 	return err
 }
 
-func (c *Client) pollLink(code string) {
-	deadline := time.Now().Add(10 * time.Minute)
-	for time.Now().Before(deadline) {
+// Intervalo e duração do polling do código de vínculo. Há no máximo um poller
+// vivo por Client.
+const (
+	pollLinkInterval = time.Second
+	pollLinkMaxWait  = 10 * time.Minute
+)
+
+// startLinkPoll troca o poller atual pelo do código novo. Antes cada
+// CreateLinkCode deixava um poller órfão batendo no relay por até 10 minutos.
+func (c *Client) startLinkPoll(code string) {
+	ctx, cancel := context.WithTimeout(context.Background(), pollLinkMaxWait)
+	c.mu.Lock()
+	prev := c.linkCancel
+	c.linkCancel = cancel
+	c.mu.Unlock()
+	if prev != nil {
+		prev()
+	}
+	go func() {
+		defer cancel()
+		c.pollLink(ctx, code)
+	}()
+}
+
+func (c *Client) stopLinkPoll() {
+	c.mu.Lock()
+	cancel := c.linkCancel
+	c.linkCancel = nil
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (c *Client) pollLink(ctx context.Context, code string) {
+	for ctx.Err() == nil {
 		c.mu.Lock()
 		taken := c.cfg.DeviceToken != ""
 		c.mu.Unlock()
@@ -445,9 +487,14 @@ func (c *Client) pollLink(code string) {
 			return
 		}
 		var out linkResponse
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := c.authGet(ctx, "/api/v1/link-codes/"+url.PathEscape(code), &out)
+		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := c.authGet(reqCtx, "/api/v1/link-codes/"+url.PathEscape(code), &out)
 		cancel()
+		if ctx.Err() != nil {
+			// Cancelado por um código mais novo, Unlink, Logout ou Stop: uma
+			// resposta que chegou junto não pode mais vincular esta IDE.
+			return
+		}
 		if err == nil && out.Status == "ready" && out.DeviceToken != "" {
 			_ = c.adopt(out.DeviceToken, deviceJSON{
 				ID: out.DeviceID, Name: out.Name, AppPublicKey: out.AppPublicKey, IdePublicKey: out.IdePublicKey,
@@ -464,7 +511,17 @@ func (c *Client) pollLink(code string) {
 			c.setErr(errors.New("código de vínculo expirado"))
 			return
 		}
-		time.Sleep(400 * time.Millisecond)
+		every := c.linkPollEvery
+		if every <= 0 {
+			every = pollLinkInterval
+		}
+		timer := time.NewTimer(every)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
 }
 
@@ -550,6 +607,14 @@ func (c *Client) loop(ctx context.Context) {
 	}
 }
 
+// wsDialTimeout limita o handshake do WebSocket com o relay.
+const wsDialTimeout = 20 * time.Second
+
+// eventLossWindow cobre o tempo que uma conexão morta leva para ser percebida
+// (leitura de 70 s + escrita de 20 s). Um evento enfileirado dentro dessa
+// janela antes de a sessão cair pode não ter chegado ao relay.
+const eventLossWindow = 2 * time.Minute
+
 func (c *Client) session(ctx context.Context) error {
 	c.mu.Lock()
 	base := c.cfg.BaseURL
@@ -564,9 +629,13 @@ func (c *Client) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+	// O dial não tinha prazo próprio: um relay que aceita o TCP e não responde
+	// ao handshake prendia o laço de reconexão indefinidamente.
+	dialCtx, dialCancel := context.WithTimeout(ctx, wsDialTimeout)
+	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}},
 	})
+	dialCancel()
 	if err != nil {
 		return err
 	}
@@ -584,8 +653,11 @@ func (c *Client) session(ctx context.Context) error {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	errc := make(chan error, 2)
+	var writeLost atomic.Bool
+	writeDone := make(chan struct{})
 	go func() {
-		err := writeLoop(sessionCtx, conn, send)
+		defer close(writeDone)
+		err := writeLoop(sessionCtx, conn, send, func() { writeLost.Store(true) })
 		cancel()
 		errc <- err
 	}()
@@ -608,7 +680,10 @@ func (c *Client) session(ctx context.Context) error {
 	c.setOnline(true)
 	c.setErr(nil)
 
+	c.lastEventAt.Store(0)
+	flushDone := make(chan struct{})
 	go func() {
+		defer close(flushDone)
 		c.flush(sessionCtx, send)
 		for {
 			select {
@@ -617,6 +692,21 @@ func (c *Client) session(ctx context.Context) error {
 			case <-c.ring.notify:
 				c.flush(sessionCtx, send)
 			}
+		}
+	}()
+	// Ao sair, o que o flush já tirou do anel mas não chegou ao relay estaria
+	// perdido sem aviso: quadro parado no canal de envio, escrita que falhou
+	// ou evento recém-escrito num socket que já estava morto (o salto até o
+	// relay não tem confirmação). Marca o anel para a próxima sessão abrir com
+	// relay_gap + snapshot.
+	defer func() {
+		cancel()
+		<-flushDone
+		<-writeDone
+		last := c.lastEventAt.Load()
+		recent := last != 0 && time.Since(time.Unix(0, last)) < eventLossWindow
+		if writeLost.Load() || len(send) > 0 || recent {
+			c.ring.markGap()
 		}
 	}()
 
@@ -658,6 +748,12 @@ func (c *Client) session(ctx context.Context) error {
 }
 
 func (c *Client) handleRPC(ctx context.Context, send chan []byte, env relaywire.Envelope) {
+	// Roda em goroutine própria: sem este recover um pânico aqui encerraria a IDE.
+	defer func() {
+		if rec := recover(); rec != nil {
+			c.replyErr(ctx, send, env.ID, relaywire.CodeInternal, "falha interna ao tratar o RPC")
+		}
+	}()
 	peer, keys, ok := c.crypto()
 	if !ok || env.Enc != relaywire.EncNaClBox {
 		c.replyErr(ctx, send, env.ID, relaywire.CodeKeysMissing, "ainda não há chave do app")
@@ -734,37 +830,143 @@ func (c *Client) checkRPCReplay(env relaywire.Envelope, req relaywire.RPCRequest
 	return "", ""
 }
 
-func (c *Client) callBridge(ctx context.Context, req relaywire.RPCRequest) relaywire.RPCResult {
+func (c *Client) callBridge(ctx context.Context, req relaywire.RPCRequest) (result relaywire.RPCResult) {
+	// Um pânico no handler local (ou na montagem da requisição) não pode
+	// derrubar o processo da IDE: vira um 500 para o app.
+	defer func() {
+		if rec := recover(); rec != nil {
+			result = rpcResult(http.StatusInternalServerError, `{"error":"falha interna no bridge local"}`)
+		}
+	}()
 	if !relaywire.AllowedRPC(req.Method, req.Path) {
 		return rpcResult(http.StatusBadRequest, `{"error":"rota não tunelada pelo relay"}`)
 	}
 	if c.opt.Handler == nil {
 		return rpcResult(http.StatusServiceUnavailable, `{"error":"bridge local indisponível"}`)
 	}
-	target := req.Path
-	if req.Query != "" {
-		target += "?" + req.Query
+	httpReq, err := buildBridgeRequest(ctx, req)
+	if err != nil {
+		return rpcResult(http.StatusBadRequest, `{"error":"requisição RPC malformada"}`)
 	}
-	var body io.Reader
-	if len(req.Body) > 0 && string(req.Body) != "null" {
-		body = bytes.NewReader(req.Body)
-	}
-	httpReq := httptest.NewRequest(req.Method, target, body)
-	httpReq = httpReq.WithContext(ctx)
 	if c.opt.PrepareLocal != nil {
 		httpReq = c.opt.PrepareLocal(httpReq)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
+	rec := newBridgeRecorder(maxBridgeResponse)
 	c.opt.Handler.ServeHTTP(rec, httpReq)
-	resp := rec.Body.Bytes()
-	if len(resp) > 10<<20 {
+	if rec.overflow {
 		return rpcResult(http.StatusRequestEntityTooLarge, `{"error":"resposta grande demais para o relay"}`)
 	}
+	resp := rec.body.Bytes()
 	if len(resp) == 0 {
 		resp = []byte("null")
 	}
-	return relaywire.RPCResult{Status: rec.Code, Body: json.RawMessage(resp)}
+	return relaywire.RPCResult{Status: rec.status(), Body: json.RawMessage(resp)}
+}
+
+// maxBridgeResponse é o teto do corpo devolvido pelo bridge local a um RPC.
+const maxBridgeResponse = 10 << 20
+
+// buildBridgeRequest monta a requisição in-process a partir de um RPC do app.
+// Method, Path e Query vêm do telefone (ou do relay): nada aqui pode entrar em
+// pânico com entrada malformada. O método e o caminho são normalizados do mesmo
+// jeito que relaywire.AllowedRPC os verifica, e a query é reescrita a partir
+// dos valores já decodificados.
+func buildBridgeRequest(ctx context.Context, req relaywire.RPCRequest) (*http.Request, error) {
+	method := strings.ToUpper(strings.TrimSpace(req.Method))
+	if method != http.MethodGet && method != http.MethodPost {
+		return nil, fmt.Errorf("método não suportado: %q", method)
+	}
+	path := strings.TrimSpace(req.Path)
+	rawQuery := req.Query
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		inline := path[i+1:]
+		path = path[:i]
+		switch {
+		case rawQuery == "":
+			rawQuery = inline
+		case inline != "":
+			rawQuery = inline + "&" + rawQuery
+		}
+	}
+	if !strings.HasPrefix(path, "/") {
+		return nil, errors.New("caminho inválido")
+	}
+	for i := 0; i < len(path); i++ {
+		if b := path[i]; b <= 0x20 || b == 0x7f {
+			return nil, errors.New("caminho inválido")
+		}
+	}
+	values, err := url.ParseQuery(strings.TrimPrefix(rawQuery, "?"))
+	if err != nil {
+		return nil, err
+	}
+	target := url.URL{Path: path, RawQuery: values.Encode()}
+	var body io.Reader
+	if len(req.Body) > 0 && string(req.Body) != "null" {
+		body = bytes.NewReader(req.Body)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, method, target.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	// Mesmos campos que um servidor preencheria; o endereço é o de documentação
+	// (RFC 5737), como o salto in-process sempre usou.
+	if httpReq.Body == nil {
+		httpReq.Body = http.NoBody
+	}
+	httpReq.RequestURI = target.RequestURI()
+	httpReq.Host = "example.com"
+	httpReq.RemoteAddr = "192.0.2.1:1234"
+	return httpReq, nil
+}
+
+// bridgeRecorder captura a resposta do handler local sem depender de
+// net/http/httptest em código de produção. O corpo é limitado: o que passar do
+// teto é descartado e a resposta vira 413.
+type bridgeRecorder struct {
+	header   http.Header
+	body     bytes.Buffer
+	code     int
+	limit    int
+	overflow bool
+}
+
+func newBridgeRecorder(limit int) *bridgeRecorder {
+	return &bridgeRecorder{header: make(http.Header), limit: limit}
+}
+
+func (r *bridgeRecorder) Header() http.Header { return r.header }
+
+func (r *bridgeRecorder) WriteHeader(status int) {
+	if r.code == 0 {
+		r.code = status
+	}
+}
+
+func (r *bridgeRecorder) Write(p []byte) (int, error) {
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	if r.overflow {
+		return len(p), nil
+	}
+	if r.body.Len()+len(p) > r.limit {
+		r.overflow = true
+		r.body.Reset()
+		return len(p), nil
+	}
+	return r.body.Write(p)
+}
+
+// Flush existe só para satisfazer http.Flusher; a resposta sai inteira no fim.
+func (r *bridgeRecorder) Flush() {}
+
+func (r *bridgeRecorder) status() int {
+	if r.code == 0 {
+		return http.StatusOK
+	}
+	return r.code
 }
 
 func (c *Client) flush(ctx context.Context, send chan []byte) {
@@ -778,34 +980,45 @@ func (c *Client) flush(ctx context.Context, send chan []byte) {
 			body["lanes"] = c.opt.Snapshot()
 		}
 		raw, err := json.Marshal(body)
-		if err == nil {
-			c.sendEvent(ctx, send, remote.StreamEvent{Type: "relay_gap", Data: raw})
-		}
-	}
-	for _, ev := range items {
-		if ctx.Err() != nil {
+		if err == nil && !c.sendEvent(ctx, send, remote.StreamEvent{Type: "relay_gap", Data: raw}) {
+			// A sessão caiu antes do aviso sair: o buraco continua valendo.
+			c.ring.requeue(items)
+			c.ring.markGap()
 			return
 		}
-		c.sendEvent(ctx, send, ev)
+	}
+	for i, ev := range items {
+		if ctx.Err() != nil || !c.sendEvent(ctx, send, ev) {
+			// Devolve ao anel o que não foi enfileirado; antes esses eventos
+			// sumiam sem que o app soubesse.
+			c.ring.requeue(items[i:])
+			return
+		}
 	}
 }
 
-func (c *Client) sendEvent(ctx context.Context, send chan []byte, ev remote.StreamEvent) {
+// sendEvent cifra e enfileira um evento. Devolve false só quando a sessão
+// acabou antes do enfileiramento (o chamador devolve o evento ao anel).
+func (c *Client) sendEvent(ctx context.Context, send chan []byte, ev remote.StreamEvent) bool {
 	peer, keys, ok := c.crypto()
 	if !ok {
 		c.ring.add(ev)
-		return
+		return true
 	}
 	raw, err := keys.SealJSON(peer, ev)
 	if err != nil {
-		return
+		return true
 	}
 	c.mu.Lock()
 	id := c.cfg.DeviceID
 	c.mu.Unlock()
-	_ = enqueue(ctx, send, relaywire.Envelope{
+	if enqueue(ctx, send, relaywire.Envelope{
 		V: 1, ID: "ev", Type: relaywire.TypeEvent, DeviceID: id, Enc: relaywire.EncNaClBox, Payload: raw,
-	})
+	}) != nil {
+		return false
+	}
+	c.lastEventAt.Store(time.Now().UnixNano())
+	return true
 }
 
 func (c *Client) replyErr(ctx context.Context, send chan []byte, id, code, msg string) {
@@ -1132,7 +1345,9 @@ func enqueue(ctx context.Context, send chan []byte, env relaywire.Envelope) erro
 	}
 }
 
-func writeLoop(ctx context.Context, conn *websocket.Conn, send <-chan []byte) error {
+// writeLoop escreve os quadros enfileirados. onLost é chamado quando um quadro
+// já retirado do canal não pôde ser escrito.
+func writeLoop(ctx context.Context, conn *websocket.Conn, send <-chan []byte, onLost func()) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -1145,6 +1360,9 @@ func writeLoop(ctx context.Context, conn *websocket.Conn, send <-chan []byte) er
 			err := conn.Write(wctx, websocket.MessageText, b)
 			cancel()
 			if err != nil {
+				if onLost != nil {
+					onLost()
+				}
 				return err
 			}
 		}
@@ -1176,6 +1394,33 @@ func (r *eventRing) add(ev remote.StreamEvent) {
 	case r.notify <- struct{}{}:
 	default:
 	}
+}
+
+// requeue devolve ao início do anel eventos drenados que não foram enviados,
+// preservando a ordem. Não sinaliza notify: a sessão que falhou está saindo e
+// a próxima faz um flush ao conectar.
+func (r *eventRing) requeue(items []remote.StreamEvent) {
+	if len(items) == 0 {
+		return
+	}
+	r.mu.Lock()
+	merged := make([]remote.StreamEvent, 0, len(items)+len(r.items))
+	merged = append(merged, items...)
+	merged = append(merged, r.items...)
+	if len(merged) > ringCap {
+		merged = merged[len(merged)-ringCap:]
+		r.truncated = true
+	}
+	r.items = merged
+	r.mu.Unlock()
+}
+
+// markGap registra que eventos podem ter se perdido; o próximo flush envia
+// relay_gap com o snapshot das lanes.
+func (r *eventRing) markGap() {
+	r.mu.Lock()
+	r.truncated = true
+	r.mu.Unlock()
 }
 
 func (r *eventRing) drain() ([]remote.StreamEvent, bool) {

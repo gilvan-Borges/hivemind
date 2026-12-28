@@ -11,7 +11,7 @@ import { renderProjectTabsBar, syncActivityButtons, syncChatExpandLayout, syncLa
 import { api, askConfirm, beginBusyOp, endBusyOp, setStatus, state, toastError, triggerEnterMotion } from "./state";
 import { bindAIUsagePageEvents, renderAIUsagePageHtml } from "./modals";
 import { bindMissionBoardEvents, bindTeamConfigEvents, openMissionControlTab, openTeamConfigTab, openTeamMemoryFile, renderMissionBoardHtml, renderTeamConfigPageHtml } from "./teamconfig";
-import { activeEditorView, currentSelection, forgetTabState, mountCodeMirror, selectRange, syncCodeMirrorDoc, unmountCodeMirror } from "./cm-editor";
+import { activeEditorView, currentSelection, editorTabKey, forgetTabState, mountCodeMirror, selectRange, syncCodeMirrorDoc, unmountCodeMirror } from "./cm-editor";
 import { autoResizeTextarea } from "./chat-timeline";
 import { closeInlineEdit, ghostButtonTitle, openInlineEdit, renderInlineEditBar, scheduleGhostText, syncEditorInlineReview, toggleGhostText } from "./inline-ai";
 import { bindFileGitInspectEvents, openFileGitInspect, renderFileGitInspectPanelHtml } from "./git-history";
@@ -21,21 +21,28 @@ export async function reloadCleanOpenTabs() {
   const backend = api();
   if (!backend || !state.project) return;
   let activeChanged = false;
-  for (const tab of state.editorTabs) {
+  // Projeto capturado antes dos awaits: se o usuário trocar de aba de projeto
+  // no meio do loop, as abas recarregadas continuam sendo as deste projeto.
+  const projectId = state.activeProjectId;
+  const projectRoot = state.project.root;
+  const tabs = state.editorTabs;
+  for (const tab of tabs) {
     if (tab.kind !== "file" || tab.dirty) continue;
     try {
-      const fresh = await backend.ReadFile(state.project.root, tab.relPath);
+      const fresh = await backend.ReadFile(projectRoot, tab.relPath);
+      if (tab.dirty) continue; // editada enquanto o disco era lido: não sobrescrever
       if (fresh !== tab.content) {
         tab.content = fresh;
-        if (tab.relPath === state.activeEditorPath) {
+        if (state.activeProjectId === projectId && tab.relPath === state.activeEditorPath) {
           // Com CodeMirror, substituir só o doc preserva a view montada (sem re-render integral).
-          activeChanged = !syncCodeMirrorDoc(tab.relPath, fresh);
+          activeChanged = !syncCodeMirrorDoc(editorTabKey(projectId, tab.relPath), fresh);
         }
       }
     } catch {
       // File may have been removed or moved
     }
   }
+  if (state.activeProjectId !== projectId || state.project?.root !== projectRoot) return;
   if (activeChanged) {
     renderEditorBody();
   } else if (state.activeEditorPath) {
@@ -83,40 +90,85 @@ export function jumpEditorToLine(targetLine?: number, targetCol?: number) {
   selectRange(line.from, line.to);
 }
 
-export async function openFileInEditor(relPath: string, name: string, targetLine?: number, targetCol?: number) {
+// Aberturas de arquivo em voo, por projeto + relPath. Um duplo clique (ou dois
+// pedidos para o mesmo arquivo) compartilha uma única leitura e uma única aba;
+// o pedido mais recente decide a linha de destino.
+interface PendingFileOpen {
+  token: number;
+  targetLine?: number;
+  targetCol?: number;
+  done: Promise<void>;
+}
+
+const pendingFileOpens = new Map<string, PendingFileOpen>();
+// Cresce a cada pedido de abertura: só o pedido mais recente pode ativar a aba,
+// então abrir A e depois B nunca termina com A ativa porque resolveu por último.
+let openFileSeq = 0;
+
+function activateOpenedTab(tab: EditorTab, targetLine?: number, targetCol?: number) {
+  if (targetLine && /\.md$/i.test(tab.name)) tab.mdView = "source";
+  state.activeEditorPath = tab.relPath;
+  renderEditorTabs();
+  renderEditorBody();
+  highlightActiveTreeRow();
+  jumpEditorToLine(targetLine, targetCol);
+}
+
+export function openFileInEditor(relPath: string, name: string, targetLine?: number, targetCol?: number): Promise<void> {
+  const token = ++openFileSeq;
   const existing = state.editorTabs.find((t) => t.kind === "file" && t.relPath === relPath);
   if (existing) {
-    if (targetLine && /\.md$/i.test(existing.name)) existing.mdView = "source";
-    state.activeEditorPath = existing.relPath;
-    renderEditorTabs();
-    renderEditorBody();
-    highlightActiveTreeRow();
-    jumpEditorToLine(targetLine, targetCol);
-    return;
+    activateOpenedTab(existing, targetLine, targetCol);
+    return Promise.resolve();
   }
   const backend = api();
-  if (!backend || !state.project) return;
-  beginBusyOp("open-file", `Abrindo ${name}…`);
-  try {
-    const content = await backend.ReadFile(state.project.root, relPath);
-    state.editorTabs.push({
-      kind: "file",
-      relPath,
-      name,
-      content,
-      dirty: false,
-      mdView: /\.md$/i.test(name) ? (targetLine ? "source" : "preview") : "source",
-    });
-    state.activeEditorPath = relPath;
-    renderEditorTabs();
-    renderEditorBody();
-    highlightActiveTreeRow();
-    jumpEditorToLine(targetLine, targetCol);
-  } catch (err: any) {
-    toastError(`abrir o arquivo ${relPath}`, err);
-  } finally {
-    endBusyOp("open-file");
+  if (!backend || !state.project) return Promise.resolve();
+  // Identidade do projeto capturada antes do await: se o usuário trocar de aba
+  // de projeto enquanto o arquivo é lido, a aba não entra no projeto errado.
+  const projectId = state.activeProjectId;
+  const projectRoot = state.project.root;
+  const key = editorTabKey(projectId, relPath);
+  const pending = pendingFileOpens.get(key);
+  if (pending) {
+    pending.token = token;
+    pending.targetLine = targetLine;
+    pending.targetCol = targetCol;
+    return pending.done;
   }
+  const entry: PendingFileOpen = { token, targetLine, targetCol, done: Promise.resolve() };
+  pendingFileOpens.set(key, entry);
+  beginBusyOp("open-file", `Abrindo ${name}…`);
+  entry.done = (async () => {
+    try {
+      const content = await backend.ReadFile(projectRoot, relPath);
+      // O root também conta: "substituir projeto na aba atual" mantém o mesmo id.
+      if (state.activeProjectId !== projectId || state.project?.root !== projectRoot) return;
+      let tab = state.editorTabs.find((t) => t.kind === "file" && t.relPath === relPath);
+      if (!tab) {
+        tab = {
+          kind: "file",
+          relPath,
+          name,
+          content,
+          dirty: false,
+          mdView: /\.md$/i.test(name) ? (entry.targetLine ? "source" : "preview") : "source",
+        };
+        state.editorTabs.push(tab);
+      }
+      if (entry.token === openFileSeq) {
+        activateOpenedTab(tab, entry.targetLine, entry.targetCol);
+      } else {
+        // Outro arquivo foi pedido depois: esta aba entra em segundo plano.
+        renderEditorTabs();
+      }
+    } catch (err: any) {
+      toastError(`abrir o arquivo ${relPath}`, err);
+    } finally {
+      pendingFileOpens.delete(key);
+      if (pendingFileOpens.size === 0) endBusyOp("open-file");
+    }
+  })();
+  return entry.done;
 }
 
 export function sendEditorSelectionToChief() {
@@ -242,7 +294,7 @@ export function renderEditorTabs() {
       const doClose = () => {
         state.editorTabs = state.editorTabs.filter((t) => t.relPath !== path);
         if (closing?.kind === "file") {
-          forgetTabState(path);
+          forgetTabState(editorTabKey(state.activeProjectId, path));
           notifyLSPDidClose(path);
         }
         if (state.activeEditorPath === path) {
@@ -986,10 +1038,18 @@ export function renderEditorBody() {
   }
 
   const tab = activeTab;
-  mountCodeMirror(document.getElementById("cm-host")!, tab.relPath, tab.content, tab.name, (text) => {
+  mountCodeMirror(document.getElementById("cm-host")!, editorTabKey(state.activeProjectId, tab.relPath), tab.content, tab.name, (text, external) => {
+    if (external) {
+      // Só espelhou o disco: a aba não fica suja, mas o LSP recebe o conteúdo novo.
+      scheduleLSPDidChange(tab.relPath, text);
+      return;
+    }
+    // O indicador de "não salvo" (botão, bolinhas e barra de projetos) só muda
+    // na primeira edição; reconstruir a barra de projetos a cada tecla era desperdício.
+    const becameDirty = !tab.dirty;
     tab.content = text;
     tab.dirty = true;
-    syncActiveTabDirtyUI(tab);
+    if (becameDirty) syncActiveTabDirtyUI(tab);
     scheduleGhostText(tab.relPath);
     scheduleLSPDidChange(tab.relPath, text);
   });

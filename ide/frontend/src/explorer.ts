@@ -1,5 +1,6 @@
 import { fileBadge, icons } from "./icons";
-import type { AgentRuntime, ChatMessage, FileNode, PermissionMode, ProjectWorkspaceContext } from "./types";
+import type { AgentRuntime, ChatMessage, FileNode, PermissionMode, ProjectWorkspaceContext, TextSearchMatch } from "./types";
+import { createRequestSequencer } from "./request-seq";
 import { chipForAgent, escapeHtml, exactTokens, formatTokens, matchAgentRuntime, modelChipHtml, permissionModeLabel, reasonPhrase, renderSkeletonRowsHtml, roleLabelPt } from "./utils";
 import { openFolderDialog, refreshSessions } from "./boot";
 import { rebuildChatMessagesFull, renderComposerModeBar, renderTokenBar } from "./chat";
@@ -13,12 +14,15 @@ import { bindMCPSidebarEvents, refreshMCP, renderMCPSidebar } from "./mcp";
 import { bindModelPickerPairs, handleInlineModelChange, refreshSkills, renderModelPickerPairHtml, renderSkillRowHtml } from "./models";
 import { syncLayoutVisibility, updateStatusBar } from "./shell";
 import { api, askConfirm, beginBusyOp, endBusyOp, normalizePathKey, setStatus, state, toast, toastError, triggerEnterMotion } from "./state";
-import { syncCodeMirrorDoc } from "./cm-editor";
+import { editorTabKey, syncCodeMirrorDoc } from "./cm-editor";
+import { syncEditorInlineReview } from "./inline-ai";
 import { openMissionControlTab, openTeamConfigTab, openTeamMemoryFile, updateMissionBoardIfOpen } from "./teamconfig";
 
 export let globalSearchTimer = 0;
 
 export let explorerFilterTimer = 0;
+const explorerFilterSeq = createRequestSequencer();
+const globalSearchSeq = createRequestSequencer();
 
 // Coalescência de eventos de filesystem vindos do backend (hivemind:fs-event).
 // O backend já agrupa em lotes com debounce; aqui agrupamos de novo por 250ms
@@ -76,19 +80,22 @@ export async function applyExternalFileChanges(ctx: ProjectWorkspaceContext, cha
   for (const tab of targets) {
     try {
       const fresh = await backend.ReadFile(ctx.project.root, tab.relPath);
+      if (tab.dirty) continue; // editada enquanto o disco era lido: não sobrescrever
       if (fresh !== tab.content) {
         tab.content = fresh;
         reloaded++;
-        if (isActive && tab.relPath === state.activeEditorPath) {
+        if (ctx.id === state.activeProjectId && tab.relPath === state.activeEditorPath) {
           // Substitui só o doc da view ativa: sem re-render, sem perder a janela.
-          activeReloaded = !syncCodeMirrorDoc(tab.relPath, fresh);
+          activeReloaded = !syncCodeMirrorDoc(editorTabKey(ctx.id, tab.relPath), fresh);
+          // Sem re-render, os blocos de revisão precisam ser recalculados aqui.
+          if (!activeReloaded) void syncEditorInlineReview(tab.relPath);
         }
       }
     } catch {
       // arquivo removido ou grande demais: mantém o conteúdo atual em tela
     }
   }
-  if (isActive) {
+  if (isActive && ctx.id === state.activeProjectId) {
     if (reloaded > 0) {
       renderEditorTabs();
       if (activeReloaded) renderEditorBody();
@@ -625,6 +632,9 @@ export function bindGlobalSearchEvents() {
   const runSearch = async () => {
     const q = (input?.value || "").trim();
     state.textSearch.query = input?.value || "";
+    // Cada execução abre um pedido novo: respostas de buscas anteriores (que
+    // podem chegar depois desta) são descartadas.
+    const token = globalSearchSeq.next();
     if (!q || !state.project) {
       state.textSearch.results = [];
       state.textSearch.searching = false;
@@ -632,21 +642,30 @@ export function bindGlobalSearchEvents() {
       if (box) box.innerHTML = renderGlobalSearchResultsHtml();
       return;
     }
-    state.textSearch.searching = true;
+    // textSearch pertence ao projeto ativo; guarda a referência para o resultado
+    // não cair no projeto errado se a aba de projeto mudar durante a busca.
+    const search = state.textSearch;
+    search.searching = true;
     const box = document.getElementById("global-search-results");
     if (box) box.innerHTML = renderGlobalSearchResultsHtml();
+    let res: TextSearchMatch[] = [];
     try {
-      const res = (await api()?.SearchText(state.project.root, q)) || [];
-      state.textSearch.results = res;
+      res = (await api()?.SearchText(state.project.root, q)) || [];
     } catch {
-      state.textSearch.results = [];
-    } finally {
-      state.textSearch.searching = false;
-      const updatedBox = document.getElementById("global-search-results");
-      if (updatedBox) {
-        updatedBox.innerHTML = renderGlobalSearchResultsHtml();
-        bindGlobalSearchHits();
-      }
+      res = [];
+    }
+    if (!globalSearchSeq.isCurrent(token)) {
+      // Uma busca mais nova assumiu; se ela é de outro projeto, este não pode ficar preso em "buscando".
+      if (state.textSearch !== search) search.searching = false;
+      return;
+    }
+    search.results = res;
+    search.searching = false;
+    if (state.textSearch !== search) return;
+    const updatedBox = document.getElementById("global-search-results");
+    if (updatedBox) {
+      updatedBox.innerHTML = renderGlobalSearchResultsHtml();
+      bindGlobalSearchHits();
     }
   };
 
@@ -877,11 +896,23 @@ export function bindAgentModelSelects(container: ParentNode | null, attrName: st
   });
 }
 
+// Último HTML escrito em cada lista de cards: eventos de lane que não mudam os
+// cards (ex.: tokens de texto em streaming) não reescrevem o DOM nem refazem o
+// bind dos selects. Uma interação do usuário nos selects invalida a entrada.
+const lastAgentCardsHtml = new WeakMap<HTMLElement, string>();
+
 export function updateTeamStatusPills() {
   const list = document.getElementById("team-agents-list");
   const lane = activeLane();
   if (!list || !lane) return;
-  list.innerHTML = renderAgentCardsHtml(lane.agents);
+  const html = renderAgentCardsHtml(lane.agents);
+  if (!lastAgentCardsHtml.has(list)) {
+    list.addEventListener("change", () => lastAgentCardsHtml.set(list, ""));
+  } else if (lastAgentCardsHtml.get(list) === html) {
+    return;
+  }
+  lastAgentCardsHtml.set(list, html);
+  list.innerHTML = html;
   bindAgentModelSelects(list, "data-sb-agent-model");
 }
 
@@ -894,6 +925,8 @@ export function bindExplorerEvents() {
     state.explorerFilter = filterIn.value;
     const q = state.explorerFilter.trim();
     if (explorerFilterTimer) window.clearTimeout(explorerFilterTimer);
+    // Qualquer digitação torna obsoleta a busca que ainda está em voo.
+    explorerFilterSeq.invalidate();
     if (!q) {
       state.explorerFilterResults = [];
       const body = document.getElementById("explorer-tree-body");
@@ -905,7 +938,12 @@ export function bindExplorerEvents() {
     }
     explorerFilterTimer = window.setTimeout(async () => {
       if (state.project) {
-        state.explorerFilterResults = (await api()?.SearchFiles(state.project.root, q)) || [];
+        const token = explorerFilterSeq.next();
+        const root = state.project.root;
+        const res = (await api()?.SearchFiles(root, q)) || [];
+        // Resposta de uma busca antiga (ou de outro projeto) não sobrescreve a atual.
+        if (!explorerFilterSeq.isCurrent(token) || state.project?.root !== root) return;
+        state.explorerFilterResults = res;
       }
       const body = document.getElementById("explorer-tree-body");
       if (body) {

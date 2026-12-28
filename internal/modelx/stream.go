@@ -214,7 +214,12 @@ func errExit(code int, detail string) error {
 // e lease do vault igual ao invokeAgyWithEnv, mas entrega cada linha NDJSON ao
 // handler DURANTE o processo em vez de coletar stdout no final.
 func invokeAgyStreamWithEnv(ctx context.Context, bin, dir string, args []string, stdinText string, extraEnv map[string]string, isolate bool, handleLine func(line string) bool) (string, int, error) {
-	cmd := cliCommand(ctx, bin, args)
+	// Contexto próprio do processo: quando a leitura para antes do EOF é
+	// preciso matar o filho, senão ele segue gerando, trava ao encher o pipe e
+	// o Wait só volta no timeout da chamada.
+	cmdCtx, stopCmd := context.WithCancel(ctx)
+	defer stopCmd()
+	cmd := cliCommand(cmdCtx, bin, args)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -256,6 +261,11 @@ func invokeAgyStreamWithEnv(ctx context.Context, bin, dir string, args []string,
 	}
 	// Drenar stdout ANTES do Wait (mesma regra do invokeAgyWithEnv).
 	rdErr := <-streamDone
+	if rdErr != nil {
+		// O consumidor parou (errStopCLIStream) ou a leitura falhou: ninguém
+		// mais lê o stdout, então o filho é encerrado antes do Wait.
+		stopCmd()
+	}
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return stderr.String(), -1, ctx.Err()
@@ -390,12 +400,20 @@ func (a *Agy) generateStreaming(ctx context.Context, req *model.LLMRequest, yiel
 	var stderrText string
 	var code int
 	var runErr error
+retry:
 	for emptyAttempt := 0; emptyAttempt < 3; emptyAttempt++ {
 		if emptyAttempt > 0 {
+			backoff := time.NewTimer(time.Duration(emptyAttempt) * 1500 * time.Millisecond)
 			select {
 			case <-runCtx.Done():
-				break
-			case <-time.After(time.Duration(emptyAttempt) * 1500 * time.Millisecond):
+				// Cancelado durante a espera: não inicia outro processo. O
+				// resultado é o mesmo que a tentativa extra daria (Start
+				// falhando com o erro do contexto).
+				backoff.Stop()
+				stderrText, code, runErr = "", -1, runCtx.Err()
+				finalEnv = agyEnvelope{}
+				break retry
+			case <-backoff.C:
 			}
 			finalEnv = agyEnvelope{}
 			sawResult = false

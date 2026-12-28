@@ -10,6 +10,7 @@ import { refreshSkills } from "./models";
 import { syncChatExpandLayout, updateStatusBar } from "./shell";
 import { AI_USAGE_TAB_KEY, IDE_SETTINGS_TAB_KEY, TEAM_CONFIG_TAB_KEY, api, beginBusyOp, endBusyOp, setStatus, state, toast, toastError } from "./state";
 import { updateMissionBoardIfOpen } from "./teamconfig";
+import { editorTabKey, forgetTabState } from "./cm-editor";
 
 function rerenderProvidersSurface(): void {
   if (state.showAPIKeysModal) renderModalLayer();
@@ -1286,6 +1287,7 @@ function renderModalLayerInner() {
           await backend.RenamePath(state.project.root, pm.targetRel, val);
           for (const t of state.editorTabs) {
             if (t.relPath === pm.targetRel) {
+              forgetTabState(editorTabKey(state.activeProjectId, t.relPath));
               t.relPath = val;
               t.name = val.split("/").pop() || val;
             }
@@ -1298,7 +1300,11 @@ function renderModalLayerInner() {
           setStatus(`Renomeado para ${val}`);
         } else if (pm.mode === "delete") {
           await backend.DeletePath(state.project.root, pm.targetRel);
-          state.editorTabs = state.editorTabs.filter((t) => t.relPath !== pm.targetRel && !t.relPath.startsWith(pm.targetRel + "/"));
+          state.editorTabs = state.editorTabs.filter((t) => {
+            const removed = t.relPath === pm.targetRel || t.relPath.startsWith(pm.targetRel + "/");
+            if (removed) forgetTabState(editorTabKey(state.activeProjectId, t.relPath));
+            return !removed;
+          });
           if (!state.editorTabs.some((t) => t.relPath === state.activeEditorPath)) {
             state.activeEditorPath = state.editorTabs[0]?.relPath || "";
           }

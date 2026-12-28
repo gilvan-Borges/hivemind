@@ -120,6 +120,46 @@ type standaloneCDP struct {
 	conn    *websocket.Conn
 	nextID  atomic.Int64
 	closing bool
+
+	idleTimer *time.Timer
+	// idleGen muda a cada uso e a cada reset: um timer que já disparou e estava
+	// esperando o lock percebe que o navegador voltou a ser usado.
+	idleGen uint64
+	// idleAfter só é alterado por testes. Zero usa standaloneIdleAfter.
+	idleAfter time.Duration
+}
+
+// standaloneIdleAfter é quanto o navegador integrado fica no ar sem uso. Antes
+// a árvore do Chrome (centenas de MB) vivia até a IDE fechar.
+const standaloneIdleAfter = 5 * time.Minute
+
+func (s *standaloneCDP) stopIdleLocked() {
+	s.idleGen++
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+}
+
+func (s *standaloneCDP) armIdleLocked() {
+	s.stopIdleLocked()
+	if s.conn == nil && s.cmd == nil {
+		return
+	}
+	after := s.idleAfter
+	if after <= 0 {
+		after = standaloneIdleAfter
+	}
+	gen := s.idleGen
+	s.idleTimer = time.AfterFunc(after, func() { s.closeIfIdle(gen) })
+}
+
+func (s *standaloneCDP) closeIfIdle(gen uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.idleGen == gen {
+		s.resetLocked()
+	}
 }
 
 var defaultStandalone = &standaloneCDP{}
@@ -141,6 +181,9 @@ func CallStandalone(ctx context.Context, action string, args map[string]any) (st
 func (s *standaloneCDP) execute(ctx context.Context, action string, args map[string]any) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// O prazo ocioso conta do fim da chamada; durante ela não há timer válido.
+	s.stopIdleLocked()
+	defer s.armIdleLocked()
 
 	if err := s.ensureConnectedLocked(ctx); err != nil {
 		return "", err
@@ -172,6 +215,7 @@ func isBrokenConnErr(err error) bool {
 }
 
 func (s *standaloneCDP) resetLocked() {
+	s.stopIdleLocked()
 	if s.conn != nil {
 		// Encerramento cooperativo primeiro: o próprio Chrome derruba renderers,
 		// GPU e utilitários e para de escrever no perfil antes de sair.

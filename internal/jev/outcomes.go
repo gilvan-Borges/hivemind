@@ -134,6 +134,40 @@ func OpenOutcomeLog(path string) *OutcomeLog {
 	return l
 }
 
+type sharedOutcome struct {
+	once sync.Once
+	log  *OutcomeLog
+}
+
+var (
+	sharedOutcomesMu sync.Mutex
+	sharedOutcomes   = map[string]*sharedOutcome{}
+	openOutcomes     = OpenOutcomeLog // testes contam as cargas
+)
+
+// SharedOutcomeLog devolve o log de path compartilhado pelo processo. Cada
+// execução reabria o arquivo e relia (e ressanitizava) até 40 MiB; aqui a carga
+// acontece uma vez, e as lanes paralelas veem as amostras umas das outras.
+// OpenOutcomeLog continua criando instâncias independentes.
+func SharedOutcomeLog(path string) *OutcomeLog {
+	if strings.TrimSpace(path) == "" {
+		return OpenOutcomeLog(path)
+	}
+	key := filepath.Clean(path)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	sharedOutcomesMu.Lock()
+	e := sharedOutcomes[key]
+	if e == nil {
+		e = &sharedOutcome{}
+		sharedOutcomes[key] = e
+	}
+	sharedOutcomesMu.Unlock()
+	e.once.Do(func() { e.log = openOutcomes(path) })
+	return e.log
+}
+
 // Append sanitizes and appends one outcome, then updates the in-memory prior.
 // A record whose provider or model is empty after sanitizing is dropped.
 func (l *OutcomeLog) Append(in Outcome) error {
