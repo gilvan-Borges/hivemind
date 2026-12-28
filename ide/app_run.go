@@ -12,6 +12,12 @@ import (
 	wailsrt "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+// Chaves dos slots de cancelamento da IA inline (ver cancelSlots).
+const (
+	inlineGhostKey = "ghost"
+	inlineEditKey  = "edit"
+)
+
 func (a *App) GetInlineAIStatus(workspace string) idecore.InlineAIStatus {
 	return idecore.GetInlineAIStatus(workspace)
 }
@@ -20,18 +26,7 @@ func (a *App) GetInlineAIStatus(workspace string) idecore.InlineAIStatus {
 // cancelling any previous in-flight ghost-text request.
 func (a *App) InlineComplete(workspace, relPath, prefix, suffix, model string) (idecore.InlineCompleteResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	a.inlineMu.Lock()
-	if a.ghostCancel != nil {
-		a.ghostCancel()
-	}
-	a.ghostCancel = cancel
-	a.inlineMu.Unlock()
-	defer func() {
-		cancel()
-		a.inlineMu.Lock()
-		a.ghostCancel = nil
-		a.inlineMu.Unlock()
-	}()
+	defer a.inline.begin(inlineGhostKey, cancel)()
 	return idecore.CompleteInlineCode(ctx, idecore.InlineCompleteRequest{
 		Workspace: workspace,
 		FilePath:  relPath,
@@ -44,18 +39,7 @@ func (a *App) InlineComplete(workspace, relPath, prefix, suffix, model string) (
 // InlineEdit generates a surgical replacement and line diff preview for Ctrl+K editing.
 func (a *App) InlineEdit(workspace, relPath, instruction, selectedText string, startLine, endLine int, beforeCtx, afterCtx, model string) (idecore.InlineEditResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	a.inlineMu.Lock()
-	if a.editCancel != nil {
-		a.editCancel()
-	}
-	a.editCancel = cancel
-	a.inlineMu.Unlock()
-	defer func() {
-		cancel()
-		a.inlineMu.Lock()
-		a.editCancel = nil
-		a.inlineMu.Unlock()
-	}()
+	defer a.inline.begin(inlineEditKey, cancel)()
 	return idecore.GenerateInlineEdit(ctx, idecore.InlineEditRequest{
 		Workspace:     workspace,
 		FilePath:      relPath,
@@ -71,18 +55,7 @@ func (a *App) InlineEdit(workspace, relPath, instruction, selectedText string, s
 
 // CancelInlineAI cancels any active Ghost Text or Ctrl+K Inline Edit request.
 func (a *App) CancelInlineAI() {
-	a.inlineMu.Lock()
-	g := a.ghostCancel
-	e := a.editCancel
-	a.ghostCancel = nil
-	a.editCancel = nil
-	a.inlineMu.Unlock()
-	if g != nil {
-		g()
-	}
-	if e != nil {
-		e()
-	}
+	a.inline.cancelAll()
 }
 
 // StartRun runs one objective through Chefe -> Dev -> QA -> Chefe on the given lane.
@@ -169,20 +142,7 @@ func (a *App) SteerRun(laneID, message string) bool {
 func (a *App) RunCommand(workspace, command string) (idecore.CommandOutput, error) {
 	key := strings.ToLower(strings.TrimSpace(filepath.Clean(workspace)))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-
-	a.termMu.Lock()
-	if prev, ok := a.termCancels[key]; ok && prev != nil {
-		prev()
-	}
-	a.termCancels[key] = cancel
-	a.termMu.Unlock()
-
-	defer func() {
-		cancel()
-		a.termMu.Lock()
-		delete(a.termCancels, key)
-		a.termMu.Unlock()
-	}()
+	defer a.term.begin(key, cancel)()
 
 	return idecore.RunWorkspaceCommandStream(ctx, workspace, command, func(chunk string) {
 		if a.ctx != nil && !a.smokeCheck {
@@ -197,15 +157,5 @@ func (a *App) RunCommand(workspace, command string) (idecore.CommandOutput, erro
 // CancelCommand aborts the currently running terminal command for workspace.
 func (a *App) CancelCommand(workspace string) bool {
 	key := strings.ToLower(strings.TrimSpace(filepath.Clean(workspace)))
-	a.termMu.Lock()
-	cancel, ok := a.termCancels[key]
-	if ok {
-		delete(a.termCancels, key)
-	}
-	a.termMu.Unlock()
-	if ok && cancel != nil {
-		cancel()
-		return true
-	}
-	return false
+	return a.term.cancel(key)
 }

@@ -45,14 +45,11 @@ type App struct {
 	openCodeGoModels    []modelx.AgyModel
 	openCodeModels      []modelx.AgyModel
 	openCodeCachedAt    time.Time
-	termMu              sync.Mutex
-	termCancels         map[string]context.CancelFunc
+	term                cancelSlots
 	gitMu               sync.Mutex
 	gitGen              uint64
 	gitCalls            map[string]gitCall
-	inlineMu            sync.Mutex
-	ghostCancel         context.CancelFunc
-	editCancel          context.CancelFunc
+	inline              cancelSlots
 	watcherMu           sync.Mutex
 	watchers            map[string]*idecore.FileWatcher
 	openMu              sync.Mutex
@@ -128,7 +125,6 @@ func NewApp(initialDir string, smokeCheck bool) *App {
 		initialDir:   initialDir,
 		smokeCheck:   smokeCheck,
 		fileIndex:    idecore.NewFileIndex(),
-		termCancels:  make(map[string]context.CancelFunc),
 		gitCalls:     make(map[string]gitCall),
 		watchers:     make(map[string]*idecore.FileWatcher),
 		openProjects: make(map[string]int),
@@ -334,14 +330,7 @@ func (a *App) shutdown(_ context.Context) {
 		a.designMode.Close()
 	}
 	a.CancelInlineAI()
-	a.termMu.Lock()
-	for _, cancel := range a.termCancels {
-		if cancel != nil {
-			cancel()
-		}
-	}
-	a.termCancels = make(map[string]context.CancelFunc)
-	a.termMu.Unlock()
+	a.term.cancelAll()
 	a.watcherMu.Lock()
 	for _, w := range a.watchers {
 		if w != nil {
