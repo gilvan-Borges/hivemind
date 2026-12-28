@@ -225,3 +225,87 @@ func TestAutoReviewEphemeralWorktreeCleanup(t *testing.T) {
 		t.Fatalf("user local WIP was altered: %q err=%v", string(wip), err)
 	}
 }
+
+// Regressão: todas as revisões usam a mesma lane; a de um segundo workspace
+// cancelava a do primeiro. Agora rodam uma de cada vez e nenhuma é cancelada.
+func TestAutoReviewSerializesReviewsAcrossWorkspaces(t *testing.T) {
+	now := time.Date(2026, 11, 19, 13, 0, 0, 0, time.UTC)
+	mgr := NewAutoReviewManager(nil, nil)
+	mgr.NowFn = func() time.Time { return now }
+	mgr.PrepareWTFn = nil
+	mgr.ListPRsFn = func(_ context.Context, _ string) ([]ProjectPullRequest, error) {
+		return []ProjectPullRequest{
+			{Number: 301, Title: "PR", Author: "dev1", HeadRef: "feat/301", BaseRef: "main", NeedsAttention: true, UpdatedAt: "2026-11-19T12:00:00Z"},
+		}, nil
+	}
+
+	var mu sync.Mutex
+	running, maxRunning, canceled := 0, 0, 0
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	mgr.RunReviewFn = func(ctx context.Context, _, _, _, _ string) (orchestrator.Result, error) {
+		mu.Lock()
+		running++
+		if running > maxRunning {
+			maxRunning = running
+		}
+		mu.Unlock()
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			mu.Lock()
+			canceled++
+			mu.Unlock()
+		}
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return orchestrator.Result{Summary: "ok", SessionID: "sess-1"}, ctx.Err()
+	}
+
+	runTests := false
+	cfg := normalizeAutoReviewSettings(team.AutoReviewSettings{Enabled: true, RunTests: &runTests, MaxPRsPerHour: 5})
+	newWorker := func() *autoReviewWorker {
+		dir := t.TempDir()
+		if _, err := BuildTeamFromWizard(dir, WizardInput{TeamName: "principal", DevCount: 1, DefaultModel: "agy"}); err != nil {
+			t.Fatal(err)
+		}
+		return &autoReviewWorker{
+			workspace: dir,
+			config:    cfg,
+			state:     "idle",
+			disk:      autoReviewDiskState{Seen: make(map[string]autoReviewRecord)},
+			pollNowCh: make(chan struct{}, 1),
+		}
+	}
+	wA, wB := newWorker(), newWorker()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); mgr.pollAndProcessOne(context.Background(), wA) }()
+	go func() { defer wg.Done(); mgr.pollAndProcessOne(context.Background(), wB) }()
+
+	<-entered // a primeira revisão está rodando.
+	select {
+	case <-entered:
+		t.Fatal("duas revisões rodaram ao mesmo tempo na lane compartilhada")
+	case <-time.After(200 * time.Millisecond):
+	}
+	release <- struct{}{} // termina a primeira; a segunda ganha a lane.
+	<-entered
+	release <- struct{}{}
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if maxRunning != 1 {
+		t.Fatalf("revisões sobrepostas: máximo simultâneo = %d", maxRunning)
+	}
+	if canceled != 0 {
+		t.Fatalf("%d revisão(ões) cancelada(s) pela outra", canceled)
+	}
+	if wA.disk.Seen["301"].FailCount != 0 || wB.disk.Seen["301"].FailCount != 0 {
+		t.Fatalf("nenhuma revisão deveria ser registrada como falha: A=%+v B=%+v", wA.disk.Seen["301"], wB.disk.Seen["301"])
+	}
+}

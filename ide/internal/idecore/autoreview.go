@@ -50,6 +50,12 @@ type AutoReviewManager struct {
 	emit     func(AutoReviewStatus)
 	workers  map[string]*autoReviewWorker
 
+	// Todas as revisões usam a mesma lane (AutoReviewLaneID), e iniciar um turno
+	// numa lane cancela o turno anterior dela. laneSem serializa as revisões
+	// entre workspaces; laneHolder diz qual workspace ocupa a lane agora.
+	laneSem    chan struct{}
+	laneHolder string
+
 	// Injectable hooks for deterministic unit testing.
 	ListPRsFn   func(ctx context.Context, workspace string) ([]ProjectPullRequest, error)
 	RunReviewFn func(ctx context.Context, workspace, reviewRoot, teamName, objective string) (orchestrator.Result, error)
@@ -81,6 +87,7 @@ func NewAutoReviewManager(sessions *SessionManager, emit func(AutoReviewStatus))
 		sessions: sessions,
 		emit:     emit,
 		workers:  make(map[string]*autoReviewWorker),
+		laneSem:  make(chan struct{}, 1),
 	}
 	m.ListPRsFn = ListProjectPullRequests
 	m.PrepareWTFn = PrepareEphemeralPRWorktree
@@ -394,12 +401,48 @@ func (m *AutoReviewManager) StopActivePR(workspace string) bool {
 		return false
 	}
 	cancel := w.activeCancel
+	holdsLane := m.laneHolder == key
 	m.mu.Unlock()
 	cancel()
-	if m.sessions != nil {
+	// Só cancela a sessão da lane compartilhada se a revisão em curso nela for
+	// deste workspace; senão mataria a revisão de outro projeto.
+	if holdsLane && m.sessions != nil {
 		m.sessions.Cancel(AutoReviewLaneID)
 	}
 	return true
+}
+
+// acquireLane espera a lane de revisão ficar livre; devolve false se ctx
+// terminar antes.
+func (m *AutoReviewManager) acquireLane(ctx context.Context, wsKey string) bool {
+	if m.laneSem == nil { // gerenciador montado à mão (testes antigos).
+		return ctx.Err() == nil
+	}
+	select {
+	case m.laneSem <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	if ctx.Err() != nil { // cancelado enquanto ganhava a vez.
+		<-m.laneSem
+		return false
+	}
+	m.mu.Lock()
+	m.laneHolder = wsKey
+	m.mu.Unlock()
+	return true
+}
+
+func (m *AutoReviewManager) releaseLane(wsKey string) {
+	if m.laneSem == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.laneHolder == wsKey {
+		m.laneHolder = ""
+	}
+	m.mu.Unlock()
+	<-m.laneSem
 }
 
 // StopWorkspace halts any active auto-review loop and PR review for workspace.
@@ -571,7 +614,18 @@ func (m *AutoReviewManager) pollAndProcessOne(ctx context.Context, w *autoReview
 		teamName = tf.Active
 	}
 
-	res, runErr := m.RunReviewFn(prCtx, w.workspace, reviewRoot, teamName, objective)
+	// Com dois projetos abertos e auto-review ligado, a revisão do segundo
+	// cancelava a do primeiro (mesma lane) e esta era registrada como FALHA,
+	// com backoff. Agora uma espera a outra terminar.
+	var res orchestrator.Result
+	var runErr error
+	wsKey := autoReviewWorkspaceKey(w.workspace)
+	if m.acquireLane(prCtx, wsKey) {
+		res, runErr = m.RunReviewFn(prCtx, w.workspace, reviewRoot, teamName, objective)
+		m.releaseLane(wsKey)
+	} else {
+		runErr = prCtx.Err()
+	}
 	wasCanceled := prCtx.Err() == context.Canceled
 	prCancel()
 
