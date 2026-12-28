@@ -110,8 +110,11 @@ func findStandaloneBrowser() string {
 }
 
 type standaloneCDP struct {
-	mu      sync.Mutex
-	cmd     *exec.Cmd
+	mu  sync.Mutex
+	cmd *exec.Cmd
+	// stop cancela o contexto de vida do navegador: procx.ConfigureContext
+	// transforma esse cancelamento em kill da árvore inteira de processos.
+	stop    context.CancelFunc
 	port    int
 	tempDir string
 	conn    *websocket.Conn
@@ -170,19 +173,67 @@ func isBrokenConnErr(err error) bool {
 
 func (s *standaloneCDP) resetLocked() {
 	if s.conn != nil {
+		// Encerramento cooperativo primeiro: o próprio Chrome derruba renderers,
+		// GPU e utilitários e para de escrever no perfil antes de sair.
+		if s.cmd != nil {
+			cctx, cancel := context.WithTimeout(context.Background(), standaloneCloseGrace)
+			_, _ = s.cdpCallLocked(cctx, "Browser.close", nil)
+			cancel()
+		}
 		_ = s.conn.Close(websocket.StatusNormalClosure, "")
 		s.conn = nil
 	}
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-		_, _ = s.cmd.Process.Wait()
+	if s.cmd != nil {
+		s.reapLocked()
 	}
 	s.cmd = nil
+	s.stop = nil
 	s.port = 0
 	if s.tempDir != "" {
 		_ = os.RemoveAll(s.tempDir)
 		s.tempDir = ""
 	}
+}
+
+// standaloneCloseGrace limita quanto tempo esperamos o navegador sair sozinho
+// antes de matar a árvore de processos.
+const standaloneCloseGrace = 2 * time.Second
+
+// reapLocked espera o navegador sair e, se ele não sair dentro da tolerância,
+// mata a árvore inteira. Matar só o processo pai deixava renderers/GPU/crashpad
+// órfãos: no Windows eles sobrevivem indefinidamente e, em qualquer SO,
+// continuam escrevendo no perfil enquanto ele é removido.
+func (s *standaloneCDP) reapLocked() {
+	cmd, stop := s.cmd, s.stop
+	if cmd == nil || cmd.Process == nil {
+		if stop != nil {
+			stop()
+		}
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(standaloneCloseGrace)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		// Não saiu sozinho: o cancelamento dispara o kill da árvore.
+		if stop != nil {
+			stop()
+		} else {
+			_ = cmd.Process.Kill()
+		}
+		<-done
+	}
+	if stop != nil {
+		stop()
+	}
+	// Varre filhos que tenham sobrevivido à saída do processo pai.
+	procx.KillGroup(cmd)
 }
 
 func pickFreePort() (int, error) {
@@ -282,14 +333,20 @@ func (s *standaloneCDP) launchAndWaitLocked(ctx context.Context, bin, profileDir
 		"--window-size=1366,900",
 		"about:blank",
 	}
-	cmd := exec.Command(bin, cmdArgs...)
-	procx.HideWindow(cmd)
+	// Contexto de vida próprio (não o ctx da chamada: o navegador sobrevive a
+	// ela). ConfigureContext coloca o Chrome em grupo de processos próprio e faz
+	// o cancelamento matar a árvore toda, já ocultando a janela no Windows.
+	lifeCtx, stop := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(lifeCtx, bin, cmdArgs...)
+	procx.ConfigureContext(cmd)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
+		stop()
 		return "", fmt.Errorf("falha ao iniciar navegador em segundo plano: %w", err)
 	}
 	s.cmd = cmd
+	s.stop = stop
 	s.port = port
 	return waitForPageTarget(ctx, port, waitTimeout)
 }
