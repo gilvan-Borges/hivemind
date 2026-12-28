@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
 import { history, undo } from "@codemirror/commands";
-import { EditorStateCache, editorTabKey, minimalTextChange, normalizeDocText } from "./cm-state-cache";
+import { EditorStateCache, detectLineEnding, editorTabKey, minimalTextChange, normalizeDocText, withLineEnding } from "./cm-state-cache";
 
 const makeState = (doc: string) => EditorState.create({ doc, extensions: [history()] });
 
@@ -158,5 +158,28 @@ describe("minimalTextChange", () => {
   it("normalizeDocText converte CRLF e CR soltos", () => {
     expect(normalizeDocText("a\r\nb\rc\n")).toBe("a\nb\nc\n");
     expect(normalizeDocText("sem cr")).toBe("sem cr");
+  });
+});
+
+describe("fim de linha do arquivo", () => {
+  it("detecta o predominante", () => {
+    expect(detectLineEnding("")).toBe("\n");
+    expect(detectLineEnding("sem quebra")).toBe("\n");
+    expect(detectLineEnding("a\nb\n")).toBe("\n");
+    expect(detectLineEnding("a\r\nb\r\n")).toBe("\r\n");
+    expect(detectLineEnding("a\r\nb\nc\r\n")).toBe("\r\n");
+    expect(detectLineEnding("\na\r\n")).toBe("\n");
+  });
+
+  it("editar um arquivo CRLF muda só a linha editada", () => {
+    const disk = "um\r\ndois\r\ntres\r\n";
+    const state = EditorState.create({ doc: disk });
+    const edited = state.update({ changes: { from: 0, to: 2, insert: "UM" } }).state;
+    expect(withLineEnding(edited.doc.toString(), detectLineEnding(disk))).toBe("UM\r\ndois\r\ntres\r\n");
+  });
+
+  it("não duplica \\r nem toca em arquivos LF", () => {
+    expect(withLineEnding("a\r\nb", "\r\n")).toBe("a\r\nb");
+    expect(withLineEnding("a\nb", "\n")).toBe("a\nb");
   });
 });

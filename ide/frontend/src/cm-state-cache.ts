@@ -17,6 +17,27 @@ export function normalizeDocText(text: string): string {
   return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
 }
 
+export type LineEnding = "\n" | "\r\n";
+
+/** Fim de linha predominante do arquivo (empate ou sem quebra de linha = "\n"). */
+export function detectLineEnding(text: string): LineEnding {
+  let crlf = 0;
+  let lf = 0;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) {
+    if (i > 0 && text.charCodeAt(i - 1) === 13) crlf++;
+    else lf++;
+  }
+  return crlf > lf ? "\r\n" : "\n";
+}
+
+/**
+ * Devolve ao texto do CodeMirror (sempre "\n") o fim de linha do arquivo. Sem
+ * isso, editar uma linha de um arquivo CRLF regravava todas as outras.
+ */
+export function withLineEnding(text: string, eol: LineEnding): string {
+  return eol === "\r\n" ? normalizeDocText(text).replace(/\n/g, "\r\n") : text;
+}
+
 /** Menor troca (prefixo/sufixo comuns preservados) que leva oldText a newText. */
 export function minimalTextChange(oldText: string, newText: string): { from: number; to: number; insert: string } | null {
   if (oldText === newText) return null;

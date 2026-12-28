@@ -11,7 +11,7 @@ import { renderProjectTabsBar, syncActivityButtons, syncChatExpandLayout, syncLa
 import { api, askConfirm, beginBusyOp, endBusyOp, setStatus, state, toastError, triggerEnterMotion } from "./state";
 import { bindAIUsagePageEvents, renderAIUsagePageHtml } from "./modals";
 import { bindMissionBoardEvents, bindTeamConfigEvents, openMissionControlTab, openTeamConfigTab, openTeamMemoryFile, renderMissionBoardHtml, renderTeamConfigPageHtml } from "./teamconfig";
-import { activeEditorView, currentSelection, editorTabKey, forgetTabState, mountCodeMirror, selectRange, syncCodeMirrorDoc, unmountCodeMirror } from "./cm-editor";
+import { activeEditorView, currentSelection, detectLineEnding, editorTabKey, forgetTabState, mountCodeMirror, selectRange, syncCodeMirrorDoc, unmountCodeMirror, withLineEnding } from "./cm-editor";
 import { autoResizeTextarea } from "./chat-timeline";
 import { closeInlineEdit, ghostButtonTitle, openInlineEdit, renderInlineEditBar, scheduleGhostText, syncEditorInlineReview, toggleGhostText } from "./inline-ai";
 import { bindFileGitInspectEvents, openFileGitInspect, renderFileGitInspectPanelHtml } from "./git-history";
@@ -233,21 +233,62 @@ export function openDiffInEditor(diff: FileDiff, repoRoot?: string, repoRelPath?
   renderEditorBody();
 }
 
-export async function saveActiveEditor() {
+// Gravações em voo por aba: dois Ctrl+S seguidos são gravados em ordem, senão a
+// versão antiga podia chegar ao disco por último.
+const pendingSaves = new WeakMap<EditorTab, Promise<void>>();
+
+export function saveActiveEditor(): Promise<void> {
   const tab = state.editorTabs.find((t) => t.kind === "file" && t.relPath === state.activeEditorPath);
+  if (!tab || !state.project) return Promise.resolve();
+  return saveTab(tab, state.activeProjectId, state.project.root);
+}
+
+function saveTab(tab: EditorTab, projectId: string, projectRoot: string): Promise<void> {
+  const previous = pendingSaves.get(tab) ?? Promise.resolve();
+  const run = previous.then(() => writeTab(tab, projectId, projectRoot));
+  pendingSaves.set(tab, run);
+  return run;
+}
+
+async function writeTab(tab: EditorTab, projectId: string, projectRoot: string) {
   const backend = api();
-  if (!tab || !backend || !state.project) return;
+  if (!backend) return;
+  const saved = tab.content;
   try {
-    await backend.SaveFile(state.project.root, tab.relPath, tab.content);
-    tab.dirty = false;
-    syncActiveTabDirtyUI(tab);
-    setStatus(`Salvo: ${tab.relPath}`);
-    notifyLSPDidSave(tab.relPath, tab.content);
-    refreshDiffs();
-    void syncEditorInlineReview(tab.relPath);
+    await backend.SaveFile(projectRoot, tab.relPath, saved);
   } catch (err: any) {
-    toastError("salvar o arquivo", err, () => { void saveActiveEditor(); });
+    toastError("salvar o arquivo", err, () => { void saveTab(tab, projectId, projectRoot); });
+    return;
   }
+  // O que foi digitado durante a gravação ainda não está no disco: a aba segue
+  // suja, senão o watcher a recarregaria e apagaria essas edições.
+  tab.dirty = tab.content !== saved;
+  if (state.activeProjectId !== projectId) {
+    renderProjectTabsBar();
+    return;
+  }
+  syncActiveTabDirtyUI(tab);
+  setStatus(`Salvo: ${tab.relPath}`);
+  notifyLSPDidSave(tab.relPath, saved);
+  refreshDiffs();
+  if (tab.relPath === state.activeEditorPath) void syncEditorInlineReview(tab.relPath);
+}
+
+/**
+ * Atualiza as abas de arquivo depois de renomear um arquivo ou uma pasta
+ * (inclusive as abas de arquivos dentro dela). Devolve os caminhos trocados.
+ */
+export function renameOpenFileTabs(tabs: EditorTab[], from: string, to: string): Map<string, string> {
+  const renamed = new Map<string, string>();
+  for (const tab of tabs) {
+    if (tab.kind !== "file") continue;
+    if (tab.relPath !== from && !tab.relPath.startsWith(`${from}/`)) continue;
+    const next = to + tab.relPath.slice(from.length);
+    renamed.set(tab.relPath, next);
+    tab.relPath = next;
+    tab.name = next.split("/").pop() || next;
+  }
+  return renamed;
 }
 
 export function renderEditorTabs() {
@@ -323,7 +364,7 @@ export function renderEditorTabs() {
 
 export function syncActiveTabDirtyUI(tab: EditorTab) {
   const saveBtn = document.getElementById("btn-save-file") as HTMLButtonElement | null;
-  if (saveBtn) saveBtn.disabled = !tab.dirty;
+  if (saveBtn && tab.relPath === state.activeEditorPath) saveBtn.disabled = !tab.dirty;
   document.querySelectorAll<HTMLElement>("[data-dirty-for]").forEach((dot) => {
     if (dot.dataset.dirtyFor === tab.relPath) {
       dot.style.display = tab.dirty ? "inline-flex" : "none";
@@ -1038,16 +1079,18 @@ export function renderEditorBody() {
   }
 
   const tab = activeTab;
+  let lineEnding = detectLineEnding(tab.content);
   mountCodeMirror(document.getElementById("cm-host")!, editorTabKey(state.activeProjectId, tab.relPath), tab.content, tab.name, (text, external) => {
     if (external) {
       // Só espelhou o disco: a aba não fica suja, mas o LSP recebe o conteúdo novo.
+      lineEnding = detectLineEnding(tab.content);
       scheduleLSPDidChange(tab.relPath, text);
       return;
     }
     // O indicador de "não salvo" (botão, bolinhas e barra de projetos) só muda
     // na primeira edição; reconstruir a barra de projetos a cada tecla era desperdício.
     const becameDirty = !tab.dirty;
-    tab.content = text;
+    tab.content = withLineEnding(text, lineEnding);
     tab.dirty = true;
     if (becameDirty) syncActiveTabDirtyUI(tab);
     scheduleGhostText(tab.relPath);

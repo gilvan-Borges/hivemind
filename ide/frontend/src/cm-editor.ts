@@ -13,7 +13,7 @@ import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { EditorStateCache, minimalTextChange, normalizeDocText } from "./cm-state-cache";
 
-export { editorTabKey } from "./cm-state-cache";
+export { detectLineEnding, editorTabKey, withLineEnding } from "./cm-state-cache";
 
 // Tema visual Havrus Obsidian & Brand Gold para o CodeMirror 6 (substitui o oneDark azulado).
 const hivemindHighlightStyle = syntaxHighlighting(HighlightStyle.define([

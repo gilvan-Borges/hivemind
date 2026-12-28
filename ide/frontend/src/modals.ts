@@ -1,7 +1,8 @@
 import { icons } from "./icons";
 import type { AgyAccountQuota, AIProviderUsage, AIUsageReport, GitHubStatus, JevPolicy, JiraProfileSummary, ProviderHealthView, ProviderProfileSummary, ProvidersScanReport } from "./types";
 import { escapeHtml, formatMicroUsd, formatTokens, renderSkeletonCardsHtml, safeImageSrc } from "./utils";
-import { openFileInEditor, renderEditorBody, renderEditorBodyAsync, renderEditorTabs } from "./editor";
+import { openFileInEditor, renameOpenFileTabs, renderEditorBody, renderEditorBodyAsync, renderEditorTabs } from "./editor";
+import { notifyLSPDidClose } from "./lsp";
 import { refreshExplorerTree, renderLeftSidebar } from "./explorer";
 import { loadGitHubPRs, loadProjectIssues, refreshDiffs } from "./git";
 import { trapFocusIn, type FocusTrapHandle } from "./focus-trap";
@@ -1285,14 +1286,12 @@ function renderModalLayerInner() {
             return;
           }
           await backend.RenamePath(state.project.root, pm.targetRel, val);
-          for (const t of state.editorTabs) {
-            if (t.relPath === pm.targetRel) {
-              forgetTabState(editorTabKey(state.activeProjectId, t.relPath));
-              t.relPath = val;
-              t.name = val.split("/").pop() || val;
-            }
+          const renamedTabs = renameOpenFileTabs(state.editorTabs, pm.targetRel, val);
+          for (const oldPath of renamedTabs.keys()) {
+            forgetTabState(editorTabKey(state.activeProjectId, oldPath));
+            notifyLSPDidClose(oldPath);
           }
-          if (state.activeEditorPath === pm.targetRel) state.activeEditorPath = val;
+          state.activeEditorPath = renamedTabs.get(state.activeEditorPath) ?? state.activeEditorPath;
           closePm();
           await refreshExplorerTree();
           renderEditorTabs();
