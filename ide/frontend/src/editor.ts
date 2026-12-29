@@ -33,7 +33,8 @@ export async function reloadCleanOpenTabs() {
       if (tab.dirty) continue; // editada enquanto o disco era lido: não sobrescrever
       if (fresh !== tab.content) {
         tab.content = fresh;
-        if (state.activeProjectId === projectId && tab.relPath === state.activeEditorPath) {
+        // includes: um projeto substituído na mesma aba mantém o id, mas não as abas.
+        if (state.activeProjectId === projectId && tab.relPath === state.activeEditorPath && state.editorTabs.includes(tab)) {
           // Com CodeMirror, substituir só o doc preserva a view montada (sem re-render integral).
           activeChanged = !syncCodeMirrorDoc(editorTabKey(projectId, tab.relPath), fresh);
         }
@@ -90,7 +91,7 @@ export function jumpEditorToLine(targetLine?: number, targetCol?: number) {
   selectRange(line.from, line.to);
 }
 
-// Aberturas de arquivo em voo, por projeto + relPath. Um duplo clique (ou dois
+// Aberturas de arquivo em voo, por projeto + raiz + relPath. Um duplo clique (ou dois
 // pedidos para o mesmo arquivo) compartilha uma única leitura e uma única aba;
 // o pedido mais recente decide a linha de destino.
 interface PendingFileOpen {
@@ -127,7 +128,8 @@ export function openFileInEditor(relPath: string, name: string, targetLine?: num
   // de projeto enquanto o arquivo é lido, a aba não entra no projeto errado.
   const projectId = state.activeProjectId;
   const projectRoot = state.project.root;
-  const key = editorTabKey(projectId, relPath);
+  // A raiz entra na chave: um projeto substituído na mesma aba mantém o id.
+  const key = editorTabKey(`${projectId}\u0000${projectRoot}`, relPath);
   const pending = pendingFileOpens.get(key);
   if (pending) {
     pending.token = token;
@@ -263,7 +265,7 @@ async function writeTab(tab: EditorTab, projectId: string, projectRoot: string) 
   // O que foi digitado durante a gravação ainda não está no disco: a aba segue
   // suja, senão o watcher a recarregaria e apagaria essas edições.
   tab.dirty = tab.content !== saved;
-  if (state.activeProjectId !== projectId) {
+  if (state.activeProjectId !== projectId || state.project?.root !== projectRoot) {
     renderProjectTabsBar();
     return;
   }

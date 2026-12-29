@@ -84,7 +84,7 @@ export async function applyExternalFileChanges(ctx: ProjectWorkspaceContext, cha
       if (fresh !== tab.content) {
         tab.content = fresh;
         reloaded++;
-        if (ctx.id === state.activeProjectId && tab.relPath === state.activeEditorPath) {
+        if (ctx.id === state.activeProjectId && tab.relPath === state.activeEditorPath && state.editorTabs.includes(tab)) {
           // Substitui só o doc da view ativa: sem re-render, sem perder a janela.
           activeReloaded = !syncCodeMirrorDoc(editorTabKey(ctx.id, tab.relPath), fresh);
           // Sem re-render, os blocos de revisão precisam ser recalculados aqui.

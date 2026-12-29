@@ -88,6 +88,20 @@ describe("openFileInEditor (corridas de abertura)", () => {
     expect(backend.ReadFile).toHaveBeenCalledWith("/work/acme/app-mobile", "README.md");
   });
 
+  it("substituir o projeto na mesma aba lê de novo o arquivo de mesmo caminho", async () => {
+    const old = openFileInEditor("README.md", "README.md");
+    // Mesmo id de aba, outra raiz.
+    state.project = { root: "/work/acme/app-web", name: "app-web" } as unknown as ProjectInfo;
+    const current = openFileInEditor("README.md", "README.md");
+    expect(backend.ReadFile).toHaveBeenCalledTimes(2);
+    expect(backend.ReadFile).toHaveBeenLastCalledWith("/work/acme/app-web", "README.md");
+    backend.release("README.md", "# acme\n");
+    await Promise.all([old, current]);
+    expect(fileTabs()).toEqual(["README.md"]);
+    expect(state.activeEditorPath).toBe("README.md");
+    expect(state.busyOps.has("open-file")).toBe(false);
+  });
+
   it("o pedido mais recente para o mesmo arquivo define a linha de destino", async () => {
     const first = openFileInEditor("docs/guia.md", "guia.md");
     const second = openFileInEditor("docs/guia.md", "guia.md", 12);

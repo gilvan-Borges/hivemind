@@ -465,15 +465,18 @@ async function rejectInlineHunk(relPath: string, hunk: DiffHunkParsed): Promise<
   const backend = api();
   const root = state.project?.root;
   if (!backend || !root) return;
+  // Aba capturada antes dos awaits: o projeto pode ser trocado no meio.
+  const tab = state.editorTabs.find((t) => t.kind === "file" && t.relPath === relPath);
   try {
     await backend.RevertHunk(root, relPath, hunk.header, hunk.lines.map((l) => l.text));
     const fresh = await backend.ReadFile(root, relPath).catch(() => null);
-    const tab = state.editorTabs.find((t) => t.kind === "file" && t.relPath === relPath);
     if (fresh !== null && tab) {
       tab.content = fresh;
       tab.dirty = false;
-      syncCodeMirrorDoc(editorTabKey(state.activeProjectId, relPath), fresh);
-      if (state.activeEditorPath === relPath) syncActiveTabDirtyUI(tab);
+      if (state.editorTabs.includes(tab)) {
+        syncCodeMirrorDoc(editorTabKey(state.activeProjectId, relPath), fresh);
+        if (state.activeEditorPath === relPath) syncActiveTabDirtyUI(tab);
+      }
     }
     setStatus(`Bloco rejeitado e revertido em ${relPath}.`);
     await syncEditorInlineReview(relPath);
@@ -530,15 +533,18 @@ export function renderEditorReviewBar(): void {
   });
   document.getElementById("btn-review-reject-all")?.addEventListener("click", async () => {
     const backend = api();
-    if (!backend || !state.project) return;
+    const root = state.project?.root;
+    if (!backend || !root) return;
     try {
-      await backend.DiscardFile(state.project.root, relPath);
-      const fresh = await backend.ReadFile(state.project.root, relPath).catch(() => null);
+      await backend.DiscardFile(root, relPath);
+      const fresh = await backend.ReadFile(root, relPath).catch(() => null);
       if (fresh !== null) {
         activeTab.content = fresh;
         activeTab.dirty = false;
-        syncCodeMirrorDoc(editorTabKey(state.activeProjectId, relPath), fresh);
-        if (state.activeEditorPath === relPath) syncActiveTabDirtyUI(activeTab);
+        if (state.editorTabs.includes(activeTab)) {
+          syncCodeMirrorDoc(editorTabKey(state.activeProjectId, relPath), fresh);
+          if (state.activeEditorPath === relPath) syncActiveTabDirtyUI(activeTab);
+        }
       }
       setStatus(`Alterações descartadas em ${relPath}.`);
       await syncEditorInlineReview(relPath);
