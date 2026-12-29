@@ -9,12 +9,16 @@ import (
 	"strings"
 )
 
-// credentialDirs e credentialFiles são relativos à home. O bwrap monta a raiz
-// inteira em modo leitura, então tudo que não estiver aqui continua legível
-// para o comando dentro da sandbox.
+// credentialDirs e credentialFiles são relativos à home. As listas
+// configCredential* são relativas à pasta de configuração (~/.config ou
+// XDG_CONFIG_HOME). O bwrap monta a raiz inteira em modo leitura, então tudo que
+// não estiver aqui continua legível para o comando dentro da sandbox.
 var (
-	credentialDirs  = []string{".ssh", ".aws", ".gnupg", ".kube", ".docker"}
+	credentialDirs  = []string{".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure"}
 	credentialFiles = []string{".npmrc", ".netrc", ".git-credentials"}
+
+	configCredentialDirs  = []string{"gh", "glab-cli", "gcloud"}
+	configCredentialFiles = []string{"git/credentials", "containers/auth.json"}
 )
 
 // findCredentials lista as credenciais que existem neste host, já com os links
@@ -70,8 +74,12 @@ func findCredentials(roots []string) (dirs, files []string) {
 		configDirs = append(configDirs, configDir)
 	}
 	for _, dir := range configDirs {
-		addDir(filepath.Join(dir, "gh"))
-		addFile(filepath.Join(dir, "git", "credentials"))
+		for _, sub := range configCredentialDirs {
+			addDir(filepath.Join(dir, sub))
+		}
+		for _, name := range configCredentialFiles {
+			addFile(filepath.Join(dir, name))
+		}
 		hivemindDirs = append(hivemindDirs, filepath.Join(dir, "HiveMind"))
 	}
 	// As worktrees dos agentes podem ficar na mesma pasta, então só os arquivos

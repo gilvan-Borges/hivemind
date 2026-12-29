@@ -53,6 +53,8 @@ func TestSandboxHidesCredentials(t *testing.T) {
 		".ssh/id_ed25519", ".aws/credentials", ".docker/config.json",
 		".npmrc", ".netrc", ".git-credentials",
 		".config/gh/hosts.yml", ".config/git/credentials",
+		".config/gcloud/application_default_credentials.json", ".config/glab-cli/config.yml",
+		".config/containers/auth.json", ".azure/msal_token_cache.json",
 		".config/HiveMind/api-keys.json", ".config/HiveMind/agy-profiles/a/oauth-session.json",
 		".hivemind/credentials.json",
 	}
