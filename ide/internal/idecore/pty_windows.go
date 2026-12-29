@@ -28,10 +28,13 @@ const procThreadAttributePseudoConsole = 0x00020016
 type ptySession struct {
 	mu      sync.Mutex
 	hPC     windows.Handle
-	hProc   windows.Handle
+	hProc   windows.Handle // fechado só por watch
 	inFile  *os.File
 	outFile *os.File
 	closed  bool
+
+	exited   chan struct{} // fechado quando o shell termina
+	exitCode int           // válido depois de exited
 }
 
 func packCoord(cols, rows int) uintptr {
@@ -166,12 +169,44 @@ func startNativePTYWithEnv(workspace string, cols, rows int, extraEnv map[string
 	}
 	_ = windows.CloseHandle(pi.Thread)
 
-	return &ptySession{
+	p := &ptySession{
 		hPC:     hPC,
 		hProc:   pi.Process,
 		inFile:  os.NewFile(uintptr(inWrite), "conpty-in"),
 		outFile: os.NewFile(uintptr(outRead), "conpty-out"),
-	}, nil
+		exited:  make(chan struct{}),
+	}
+	go p.watch(pi.Process)
+	return p, nil
+}
+
+// watch espera o shell terminar e então fecha o pseudoconsole. O ConPTY mantém
+// a saída aberta mesmo sem nenhum processo, então sem isso a leitura nunca
+// chegava ao fim: depois de um "exit" a sessão ficava aberta para sempre.
+func (p *ptySession) watch(hProc windows.Handle) {
+	_, _ = windows.WaitForSingleObject(hProc, windows.INFINITE)
+	var code uint32
+	if err := windows.GetExitCodeProcess(hProc, &code); err == nil {
+		p.exitCode = int(code)
+	}
+	p.mu.Lock()
+	p.hProc = 0
+	p.mu.Unlock()
+	_ = windows.CloseHandle(hProc)
+	close(p.exited)
+	p.closeConsole()
+}
+
+// closeConsole fecha o pseudoconsole uma única vez. A chamada pode esperar a
+// saída pendente ser lida, por isso roda fora do mutex.
+func (p *ptySession) closeConsole() {
+	p.mu.Lock()
+	hPC := p.hPC
+	p.hPC = 0
+	p.mu.Unlock()
+	if hPC != 0 {
+		_, _, _ = procClosePseudoConsole.Call(uintptr(hPC))
+	}
 }
 
 func buildPTYEnvBlock(extraEnv map[string]string) []uint16 {
@@ -246,14 +281,13 @@ func (p *ptySession) Write(data []byte) (int, error) {
 }
 
 func (p *ptySession) Resize(cols, rows int) error {
+	// Com o mutex preso, closeConsole não libera o hPC durante a chamada.
 	p.mu.Lock()
-	hPC := p.hPC
-	closed := p.closed
-	p.mu.Unlock()
-	if closed || hPC == 0 {
+	defer p.mu.Unlock()
+	if p.closed || p.hPC == 0 {
 		return nil
 	}
-	hr, _, _ := procResizePseudoConsole.Call(uintptr(hPC), packCoord(cols, rows))
+	hr, _, _ := procResizePseudoConsole.Call(uintptr(p.hPC), packCoord(cols, rows))
 	if hr != 0 {
 		return fmt.Errorf("ResizePseudoConsole falhou: HRESULT=0x%x", hr)
 	}
@@ -264,19 +298,8 @@ func (p *ptySession) Wait() int {
 	if p == nil {
 		return 0
 	}
-	p.mu.Lock()
-	hProc := p.hProc
-	closed := p.closed
-	p.mu.Unlock()
-	if closed || hProc == 0 {
-		return 0
-	}
-	_, _ = windows.WaitForSingleObject(hProc, windows.INFINITE)
-	var code uint32
-	if err := windows.GetExitCodeProcess(hProc, &code); err == nil {
-		return int(code)
-	}
-	return 0
+	<-p.exited
+	return p.exitCode
 }
 
 func (p *ptySession) Close() error {
@@ -286,30 +309,23 @@ func (p *ptySession) Close() error {
 		return nil
 	}
 	p.closed = true
-	hProc := p.hProc
-	hPC := p.hPC
 	inFile := p.inFile
 	outFile := p.outFile
-	p.hProc = 0
-	p.hPC = 0
 	p.inFile = nil
 	p.outFile = nil
+	if p.hProc != 0 {
+		_ = windows.TerminateProcess(p.hProc, 0)
+	}
 	p.mu.Unlock()
 
-	if hProc != 0 {
-		_ = windows.TerminateProcess(hProc, 0)
-	}
-	if hPC != 0 {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hPC))
-	}
+	// A saída fecha antes do pseudoconsole: ninguém mais vai lê-la, e o
+	// ClosePseudoConsole esperaria para sempre com o pipe cheio.
 	if inFile != nil {
 		_ = inFile.Close()
 	}
 	if outFile != nil {
 		_ = outFile.Close()
 	}
-	if hProc != 0 {
-		_ = windows.CloseHandle(hProc)
-	}
+	p.closeConsole()
 	return nil
 }
