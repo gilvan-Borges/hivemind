@@ -24,15 +24,11 @@ func (s *Store) annotateConversations(ctx context.Context, rows []SessionSummary
 	cursors := s.loadCursors()
 	dirty := false
 	for i := range rows {
-		got, err := s.Get(ctx, &session.GetRequest{
-			AppName:   AppName,
-			UserID:    UserID,
-			SessionID: rows[i].ID,
-		})
-		if err != nil || got.Session == nil {
+		d, ok := s.digest(ctx, rows[i].ID)
+		if !ok {
 			continue
 		}
-		preview, n := chatTail(got.Session)
+		preview, n := d.preview, d.messages
 		rows[i].Preview = preview
 		seen, ok := cursors[rows[i].ID]
 		if !ok {
