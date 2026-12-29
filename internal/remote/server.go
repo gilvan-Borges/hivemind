@@ -311,6 +311,25 @@ func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return true
 }
 
+// knownWorkspace resolves the requested workspace to a project of this host and
+// answers the request itself when there is none.
+func (s *Server) knownWorkspace(w http.ResponseWriter, requested string) (string, bool) {
+	ws, ok := s.hub.ResolveWorkspace(requested)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "projeto não encontrado neste computador; abra a pasta na IDE primeiro")
+	}
+	return ws, ok
+}
+
+// runWorkspace is knownWorkspace for a run: only a resident run may come
+// without a workspace (see runStartRequest.validate).
+func (s *Server) runWorkspace(w http.ResponseWriter, requested string) (string, bool) {
+	if strings.TrimSpace(requested) == "" {
+		return "", true
+	}
+	return s.knownWorkspace(w, requested)
+}
+
 // --- Handlers ---
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -347,7 +366,8 @@ func (s *Server) handleLanes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, targetWS := range targets {
-			if targetWS == "" {
+			targetWS, ok := s.hub.ResolveWorkspace(targetWS)
+			if !ok {
 				continue
 			}
 			if sum, err := s.deps.ListSessions(r.Context(), targetWS); err == nil {
@@ -370,6 +390,10 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "parâmetro ?workspace= obrigatório")
 		return
 	}
+	ws, ok := s.knownWorkspace(w, ws)
+	if !ok {
+		return
+	}
 	res, err := s.deps.ListSessions(r.Context(), ws)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -383,6 +407,10 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if ws == "" || id == "" {
 		writeErr(w, http.StatusBadRequest, "parâmetros ?workspace= e ?id= obrigatórios")
+		return
+	}
+	ws, ok := s.knownWorkspace(w, ws)
+	if !ok {
 		return
 	}
 	res, err := s.deps.LoadSession(r.Context(), ws, id)
@@ -451,14 +479,18 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := s.deps.RunStart(r.Context(), req.LaneID, req.Workspace, req.Team, req.Objective, req.JiraKey, req.SessionID, req.RunMode, req.Images); err != nil {
+	ws, ok := s.runWorkspace(w, req.Workspace)
+	if !ok {
+		return
+	}
+	if err := s.deps.RunStart(r.Context(), req.LaneID, ws, req.Team, req.Objective, req.JiraKey, req.SessionID, req.RunMode, req.Images); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"accepted":  true,
 		"laneId":    req.LaneID,
-		"workspace": req.Workspace,
+		"workspace": ws,
 	})
 }
 
@@ -485,6 +517,10 @@ func (s *Server) handleRunRedirect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
+	ws, ok := s.runWorkspace(w, req.Workspace)
+	if !ok {
+		return
+	}
 	// A message sent while the squad is running used to cancel the turn and
 	// start over, paying for the same plan twice and dropping the worktree
 	// state. Steer keeps the run and hands the note to the live roundtable.
@@ -498,14 +534,14 @@ func (s *Server) handleRunRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.deps.RunCancel(req.LaneID)
-	if err := s.deps.RunStart(r.Context(), req.LaneID, req.Workspace, req.Team, req.Objective, req.JiraKey, req.SessionID, req.RunMode, req.Images); err != nil {
+	if err := s.deps.RunStart(r.Context(), req.LaneID, ws, req.Team, req.Objective, req.JiraKey, req.SessionID, req.RunMode, req.Images); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"accepted":  true,
 		"laneId":    req.LaneID,
-		"workspace": req.Workspace,
+		"workspace": ws,
 	})
 }
 
@@ -549,6 +585,10 @@ func (s *Server) handleDiffs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "parâmetro ?workspace= obrigatório")
 		return
 	}
+	ws, ok := s.knownWorkspace(w, ws)
+	if !ok {
+		return
+	}
 	files, err := s.deps.Diff(r.Context(), ws)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -561,6 +601,10 @@ func (s *Server) handlePRs(w http.ResponseWriter, r *http.Request) {
 	ws := r.URL.Query().Get("workspace")
 	if ws == "" {
 		writeErr(w, http.StatusBadRequest, "parâmetro ?workspace= obrigatório")
+		return
+	}
+	ws, ok := s.knownWorkspace(w, ws)
+	if !ok {
 		return
 	}
 	prs, err := s.deps.ListPRs(r.Context(), ws)
@@ -577,6 +621,10 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "parâmetro ?workspace= obrigatório")
 		return
 	}
+	ws, ok := s.knownWorkspace(w, ws)
+	if !ok {
+		return
+	}
 	issues, err := s.deps.ListIssues(r.Context(), ws)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -589,6 +637,10 @@ func (s *Server) handleAutoReviewStatus(w http.ResponseWriter, r *http.Request) 
 	ws := r.URL.Query().Get("workspace")
 	if ws == "" {
 		writeErr(w, http.StatusBadRequest, "parâmetro ?workspace= obrigatório")
+		return
+	}
+	ws, ok := s.knownWorkspace(w, ws)
+	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.deps.AutoReviewStatus(ws))
@@ -607,6 +659,10 @@ func (s *Server) handleAutoReviewPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	if ws == "" {
 		writeErr(w, http.StatusBadRequest, "parâmetro ?workspace= obrigatório")
+		return
+	}
+	ws, ok := s.knownWorkspace(w, ws)
+	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.deps.AutoReviewPoll(ws))
