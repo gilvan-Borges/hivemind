@@ -99,7 +99,7 @@ func runPlatform(ctx context.Context, opts Options) (Result, error) {
 		args = append(args, "--unshare-net")
 	}
 	if home, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(home) != "" {
-		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker"} {
+		for _, sub := range credentialDirs {
 			p := filepath.Join(home, sub)
 			if _, sErr := os.Stat(p); sErr == nil {
 				args = append(args, "--tmpfs", p)
@@ -116,6 +116,16 @@ func runPlatform(ctx context.Context, opts Options) (Result, error) {
 			args = append(args, "--bind", root, root)
 		}
 	}
+	// Depois das raízes, senão um workspace que contém a home traria as
+	// credenciais de volta. O fd 3 é o filtro seccomp; os arquivos vazios vêm a
+	// partir do 4.
+	hiddenDirs, hiddenFiles := findCredentials(append(append([]string{}, opts.ReadRoots...), opts.WriteRoots...))
+	maskArgs, maskFiles, err := credentialMaskArgs(hiddenDirs, hiddenFiles, 4)
+	if err != nil {
+		return Result{Mechanism: mechanismLinux}, fmt.Errorf("esconder credenciais: %w", err)
+	}
+	defer closeFiles(maskFiles)
+	args = append(args, maskArgs...)
 	args = append(args, "--", resolvedExe)
 	if len(opts.Argv) > 1 {
 		args = append(args, opts.Argv[1:]...)
@@ -134,6 +144,7 @@ func runPlatform(ctx context.Context, opts Options) (Result, error) {
 	stderr.max = opts.MaxOutputBytes
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	cmd.ExtraFiles = append(cmd.ExtraFiles, maskFiles...)
 
 	started := time.Now()
 	err = cmd.Run()

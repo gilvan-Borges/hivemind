@@ -1,0 +1,129 @@
+//go:build linux
+
+package sandboxx
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// credentialDirs e credentialFiles são relativos à home. O bwrap monta a raiz
+// inteira em modo leitura, então tudo que não estiver aqui continua legível
+// para o comando dentro da sandbox.
+var (
+	credentialDirs  = []string{".ssh", ".aws", ".gnupg", ".kube", ".docker"}
+	credentialFiles = []string{".npmrc", ".netrc", ".git-credentials"}
+)
+
+// findCredentials lista as credenciais que existem neste host, já com os links
+// simbólicos resolvidos. Um diretório que contém uma das raízes fica de fora: a
+// raiz foi pedida de propósito e precisa continuar visível.
+func findCredentials(roots []string) (dirs, files []string) {
+	home, _ := os.UserHomeDir()
+	configDir, _ := os.UserConfigDir()
+	seen := map[string]bool{}
+	// O bwrap não monta sobre um link simbólico: esconde o destino dele.
+	resolve := func(path string) (string, os.FileInfo) {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil || seen[real] {
+			return "", nil
+		}
+		info, err := os.Stat(real)
+		if err != nil {
+			return "", nil
+		}
+		seen[real] = true
+		return real, info
+	}
+	addDir := func(path string) {
+		real, info := resolve(path)
+		if info == nil || !info.IsDir() {
+			return
+		}
+		for _, root := range roots {
+			if pathInside(real, root) {
+				return
+			}
+		}
+		dirs = append(dirs, real)
+	}
+	addFile := func(path string) {
+		if real, info := resolve(path); info != nil && info.Mode().IsRegular() {
+			files = append(files, real)
+		}
+	}
+
+	var hivemindDirs, configDirs []string
+	if home != "" {
+		for _, sub := range credentialDirs {
+			addDir(filepath.Join(home, sub))
+		}
+		for _, name := range credentialFiles {
+			addFile(filepath.Join(home, name))
+		}
+		configDirs = append(configDirs, filepath.Join(home, ".config"))
+		hivemindDirs = append(hivemindDirs, filepath.Join(home, ".hivemind"))
+	}
+	if configDir != "" {
+		configDirs = append(configDirs, configDir)
+	}
+	for _, dir := range configDirs {
+		addDir(filepath.Join(dir, "gh"))
+		addFile(filepath.Join(dir, "git", "credentials"))
+		hivemindDirs = append(hivemindDirs, filepath.Join(dir, "HiveMind"))
+	}
+	// As worktrees dos agentes podem ficar na mesma pasta, então só os arquivos
+	// de configuração do HiveMind (chaves e contas) são escondidos.
+	for _, dir := range hivemindDirs {
+		found, _ := filepath.Glob(filepath.Join(globEscape(dir), "*.json"))
+		for _, path := range found {
+			addFile(path)
+		}
+		addDir(filepath.Join(dir, "agy-profiles"))
+	}
+	return dirs, files
+}
+
+func globEscape(path string) string {
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(path)
+}
+
+// pathInside informa se path é dir ou está dentro dele.
+func pathInside(dir, path string) bool {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// credentialMaskArgs esconde dirs com um tmpfs vazio e troca cada arquivo por um
+// vazio. O conteúdo vem de um descritor herdado (firstFD em diante) porque
+// montar /dev/null por cima daria "permissão negada", e ferramentas como o npm
+// falham nesse caso em vez de seguir sem o arquivo. O chamador fecha os
+// arquivos devolvidos.
+func credentialMaskArgs(dirs, files []string, firstFD int) ([]string, []*os.File, error) {
+	var args []string
+	for _, dir := range dirs {
+		args = append(args, "--tmpfs", dir)
+	}
+	var opened []*os.File
+	for _, path := range files {
+		empty, err := os.Open(os.DevNull)
+		if err != nil {
+			closeFiles(opened)
+			return nil, nil, err
+		}
+		args = append(args, "--ro-bind-data", strconv.Itoa(firstFD+len(opened)), path)
+		opened = append(opened, empty)
+	}
+	return args, opened, nil
+}
+
+func closeFiles(files []*os.File) {
+	for _, f := range files {
+		_ = f.Close()
+	}
+}
