@@ -19,6 +19,15 @@ var (
 
 	configCredentialDirs  = []string{"gh", "glab-cli", "gcloud"}
 	configCredentialFiles = []string{"git/credentials", "containers/auth.json"}
+
+	// Variáveis com que as mesmas ferramentas trocam o local padrão. Podem
+	// apontar para uma pasta ou arquivo; KUBECONFIG aceita uma lista.
+	credentialEnvVars = []string{
+		"GH_CONFIG_DIR", "GLAB_CONFIG_DIR", "CLOUDSDK_CONFIG", "GOOGLE_APPLICATION_CREDENTIALS",
+		"AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AZURE_CONFIG_DIR", "DOCKER_CONFIG",
+		"KUBECONFIG", "GNUPGHOME", "NPM_CONFIG_USERCONFIG", "npm_config_userconfig", "NETRC",
+		"REGISTRY_AUTH_FILE",
+	}
 )
 
 // findCredentials lista as credenciais que existem neste host, já com os links
@@ -82,6 +91,19 @@ func findCredentials() (dirs, files []string) {
 			addFile(path)
 		}
 		addDir(filepath.Join(dir, "agy-profiles"))
+	}
+	for _, name := range credentialEnvVars {
+		for _, path := range filepath.SplitList(os.Getenv(name)) {
+			// Esconder uma pasta que contém a home deixaria o comando sem nada.
+			if !filepath.IsAbs(path) || (home != "" && pathInside(path, home)) {
+				continue
+			}
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
+				addDir(path)
+			} else {
+				addFile(path)
+			}
+		}
 	}
 	return dirs, files
 }

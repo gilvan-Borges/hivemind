@@ -124,3 +124,21 @@ func TestSandboxKeepsRootsInsideHiddenDirs(t *testing.T) {
 		}
 	}
 }
+
+// As ferramentas aceitam outro local por variável de ambiente.
+func TestSandboxHidesCredentialsMovedByEnv(t *testing.T) {
+	home := fakeHome(t, "outro/gh/hosts.yml", "outro/kube/a", "outro/kube/b", "outro/npmrc", "notas.txt")
+	at := func(name string) string { return filepath.Join(home, name) }
+	t.Setenv("GH_CONFIG_DIR", at("outro/gh"))
+	t.Setenv("KUBECONFIG", at("outro/kube/a")+string(os.PathListSeparator)+at("outro/kube/b"))
+	t.Setenv("NPM_CONFIG_USERCONFIG", at("outro/npmrc"))
+	t.Setenv("GNUPGHOME", filepath.Dir(home)) // contém a home: não pode esconder tudo
+	for _, name := range []string{"outro/gh/hosts.yml", "outro/kube/a", "outro/kube/b", "outro/npmrc"} {
+		if out, _ := catInSandbox(t, home, nil, at(name)); strings.Contains(out, fakeSecret) {
+			t.Errorf("%s ficou legível na sandbox", name)
+		}
+	}
+	if out, err := catInSandbox(t, home, nil, at("notas.txt")); err != nil || !strings.Contains(out, fakeSecret) {
+		t.Fatalf("arquivo comum deixou de ser legível: %q %v", out, err)
+	}
+}
