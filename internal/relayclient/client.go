@@ -230,6 +230,7 @@ func (c *Client) CreateAccount(ctx context.Context, email, password string) erro
 // credential is kept so the same PC can be enabled again without re-pairing.
 func (c *Client) Logout(ctx context.Context) (Status, error) {
 	c.mu.Lock()
+	c.stopLinkPollLocked()
 	base, refresh := c.cfg.BaseURL, c.cfg.RefreshToken
 	c.cfg.RefreshToken = ""
 	c.cfg.Role = ""
@@ -238,7 +239,6 @@ func (c *Client) Logout(ctx context.Context) (Status, error) {
 	c.online = false
 	err := save(c.opt.ConfigPath, c.cfg)
 	c.mu.Unlock()
-	c.stopLinkPoll()
 	c.stopLoop()
 	if refresh != "" && base != "" {
 		_ = c.do(ctx, http.MethodPost, base, "/api/v1/auth/logout", "", map[string]string{"refreshToken": refresh}, nil)
@@ -385,6 +385,7 @@ func (c *Client) Unlink(ctx context.Context) (Status, error) {
 		}
 	}
 	c.mu.Lock()
+	c.stopLinkPollLocked()
 	c.cfg.DeviceID = ""
 	c.cfg.DeviceToken = ""
 	c.cfg.PeerPublicKey = ""
@@ -395,7 +396,6 @@ func (c *Client) Unlink(ctx context.Context) (Status, error) {
 	c.lastErr = ""
 	err := save(c.opt.ConfigPath, c.cfg)
 	c.mu.Unlock()
-	c.stopLinkPoll()
 	c.stopLoop()
 	if err != nil {
 		return c.Status(), err
@@ -422,10 +422,20 @@ func (c *Client) registerDevice(ctx context.Context) error {
 }
 
 func (c *Client) adopt(token string, dev deviceJSON) error {
+	return c.adoptWhile(context.Background(), token, dev)
+}
+
+// adoptWhile só grava a credencial se ctx ainda valer. A checagem é feita com
+// c.mu preso, como o cancelamento do poller, para um não passar pelo outro.
+func (c *Client) adoptWhile(ctx context.Context, token string, dev deviceJSON) error {
 	if token == "" || dev.ID == "" {
 		return errors.New("o relay não devolveu a credencial da IDE")
 	}
 	c.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
 	c.cfg.DeviceID = dev.ID
 	c.cfg.DeviceToken = token
 	if dev.Name != "" {
@@ -456,12 +466,9 @@ const (
 func (c *Client) startLinkPoll(code string) {
 	ctx, cancel := context.WithTimeout(context.Background(), pollLinkMaxWait)
 	c.mu.Lock()
-	prev := c.linkCancel
+	c.stopLinkPollLocked()
 	c.linkCancel = cancel
 	c.mu.Unlock()
-	if prev != nil {
-		prev()
-	}
 	go func() {
 		defer cancel()
 		c.pollLink(ctx, code)
@@ -470,11 +477,14 @@ func (c *Client) startLinkPoll(code string) {
 
 func (c *Client) stopLinkPoll() {
 	c.mu.Lock()
-	cancel := c.linkCancel
-	c.linkCancel = nil
+	c.stopLinkPollLocked()
 	c.mu.Unlock()
-	if cancel != nil {
-		cancel()
+}
+
+func (c *Client) stopLinkPollLocked() {
+	if c.linkCancel != nil {
+		c.linkCancel()
+		c.linkCancel = nil
 	}
 }
 
@@ -491,19 +501,19 @@ func (c *Client) pollLink(ctx context.Context, code string) {
 		err := c.authGet(reqCtx, "/api/v1/link-codes/"+url.PathEscape(code), &out)
 		cancel()
 		if ctx.Err() != nil {
-			// Cancelado por um código mais novo, Unlink, Logout ou Stop: uma
-			// resposta que chegou junto não pode mais vincular esta IDE.
 			return
 		}
 		if err == nil && out.Status == "ready" && out.DeviceToken != "" {
-			_ = c.adopt(out.DeviceToken, deviceJSON{
+			// Cancelado por um código mais novo, Unlink, Logout ou Stop, uma
+			// resposta que chegou junto não pode mais vincular nem conectar.
+			_ = c.adoptWhile(ctx, out.DeviceToken, deviceJSON{
 				ID: out.DeviceID, Name: out.Name, AppPublicKey: out.AppPublicKey, IdePublicKey: out.IdePublicKey,
 			})
 			c.mu.Lock()
 			enabled := c.cfg.Enabled
 			c.mu.Unlock()
 			if enabled {
-				c.ensureLoop()
+				c.ensureLoopWhile(ctx)
 			}
 			return
 		}
@@ -525,9 +535,12 @@ func (c *Client) pollLink(ctx context.Context, code string) {
 	}
 }
 
-func (c *Client) ensureLoop() {
+func (c *Client) ensureLoop() { c.ensureLoopWhile(context.Background()) }
+
+// ensureLoopWhile liga a conexão se valid ainda valer (ver adoptWhile).
+func (c *Client) ensureLoopWhile(valid context.Context) {
 	c.mu.Lock()
-	if c.started {
+	if c.started || valid.Err() != nil {
 		c.mu.Unlock()
 		return
 	}

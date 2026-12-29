@@ -333,3 +333,67 @@ func TestSessionDeathWithUndeliveredEventsEmitsRelayGap(t *testing.T) {
 		t.Fatalf("relay_gap inesperado: %s (%v)", first.Data, err)
 	}
 }
+
+// readyLinkClient devolve um cliente cujo relay responde "ready" com c.mu preso:
+// o poller passa da checagem de cancelamento e para na hora de adotar.
+func readyLinkClient(t *testing.T) (c *Client, answered chan struct{}) {
+	t.Helper()
+	answered = make(chan struct{}, 1)
+	var once sync.Once
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		once.Do(func() {
+			c.mu.Lock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ready","deviceId":"dev-1","deviceToken":"hmr_dt_fake"}`))
+			answered <- struct{}{}
+		})
+	}))
+	t.Cleanup(ts.Close)
+	c, err := Load(Options{ConfigPath: filepath.Join(t.TempDir(), "relay.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.cfg.BaseURL = ts.URL
+	c.cfg.RefreshToken = "hmr_rt_fake"
+	c.cfg.Enabled = true
+	c.access = "hmr_at_fake"
+	c.accessAt = time.Now().Add(time.Hour)
+	return c, answered
+}
+
+func assertNotLinked(t *testing.T, c *Client) {
+	t.Helper()
+	time.Sleep(30 * time.Millisecond)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfg.DeviceToken != "" || c.started {
+		t.Fatalf("a IDE foi vinculada depois do cancelamento (conexão ligada = %v)", c.started)
+	}
+}
+
+func TestCancelledLinkPollDoesNotAdopt(t *testing.T) {
+	c, answered := readyLinkClient(t)
+	c.startLinkPoll("CODE1")
+	<-answered // c.mu está preso pelo relay
+	time.Sleep(100 * time.Millisecond)
+	c.linkCancel()
+	c.mu.Unlock()
+	assertNotLinked(t, c)
+}
+
+func TestUnlinkRacingReadyLinkStaysUnlinked(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		c, answered := readyLinkClient(t)
+		c.startLinkPoll("CODE1")
+		<-answered
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = c.Unlink(context.Background())
+		}()
+		time.Sleep(5 * time.Millisecond)
+		c.mu.Unlock()
+		<-done
+		assertNotLinked(t, c)
+	}
+}
