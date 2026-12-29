@@ -31,11 +31,6 @@ func UserMessageEvent(text string) orchestrator.Event {
 	}
 }
 
-// userMessageEvent keeps the historical intra-package name.
-func userMessageEvent(text string) orchestrator.Event {
-	return UserMessageEvent(text)
-}
-
 // approvalResolvedEvent marks an approval gate as resolved in every open chat.
 func approvalResolvedEvent(approvalID string, approved bool) orchestrator.Event {
 	text := "Aprovação recusada."

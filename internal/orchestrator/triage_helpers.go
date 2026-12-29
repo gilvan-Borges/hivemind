@@ -563,7 +563,3 @@ CRITÉRIO DE ESCOLHA (Chefe + Jev):
 	}
 	return triageInstr
 }
-
-func (r *Runner) writeHandoffDossier(sessionID string) {
-	r.sealHandoff(sessionID)
-}

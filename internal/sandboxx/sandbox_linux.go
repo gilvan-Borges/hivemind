@@ -135,24 +135,30 @@ func runPlatform(ctx context.Context, opts Options) (Result, error) {
 		// kernel então mata o namespace de PID inteiro (netos inclusive).
 		args = append(args, "--unshare-pid")
 	}
-	if home, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(home) != "" {
-		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker"} {
-			p := filepath.Join(home, sub)
-			if _, sErr := os.Stat(p); sErr == nil {
-				args = append(args, "--tmpfs", p)
+	hiddenDirs, hiddenFiles := findCredentials()
+	var rebind []string
+	bindRoots := func(flag string, roots []string) {
+		for _, root := range roots {
+			if _, err := os.Stat(root); err != nil {
+				continue
+			}
+			args = append(args, flag, root, root)
+			if insideAny(hiddenDirs, root) {
+				rebind = append(rebind, flag, root, root)
 			}
 		}
 	}
-	for _, root := range opts.ReadRoots {
-		if _, err := os.Stat(root); err == nil {
-			args = append(args, "--ro-bind", root, root)
-		}
+	bindRoots("--ro-bind", opts.ReadRoots)
+	bindRoots("--bind", opts.WriteRoots)
+	// Depois das raízes, senão um workspace que contém a home traria as
+	// credenciais de volta. O fd 3 é o filtro seccomp; os arquivos vazios vêm a
+	// partir do 4.
+	maskArgs, maskFiles, err := credentialMaskArgs(hiddenDirs, rebind, hiddenFiles, 4)
+	if err != nil {
+		return Result{Mechanism: mechanismLinux}, fmt.Errorf("esconder credenciais: %w", err)
 	}
-	for _, root := range opts.WriteRoots {
-		if _, err := os.Stat(root); err == nil {
-			args = append(args, "--bind", root, root)
-		}
-	}
+	defer closeFiles(maskFiles)
+	args = append(args, maskArgs...)
 	args = append(args, "--", resolvedExe)
 	if len(opts.Argv) > 1 {
 		args = append(args, opts.Argv[1:]...)
@@ -174,6 +180,7 @@ func runPlatform(ctx context.Context, opts Options) (Result, error) {
 	stderr.max = opts.MaxOutputBytes
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	cmd.ExtraFiles = append(cmd.ExtraFiles, maskFiles...)
 
 	started := time.Now()
 	err = cmd.Run()

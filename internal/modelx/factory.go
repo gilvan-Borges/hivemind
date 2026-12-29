@@ -347,10 +347,6 @@ func firstEnv(keys ...string) string {
 	return ""
 }
 
-func envTruthy(key string) bool {
-	return flagTruthy(os.Getenv(key))
-}
-
 func flagTruthy(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "1", "true", "yes", "y", "on":

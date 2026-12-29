@@ -18,10 +18,6 @@ type ptySession struct {
 	closed bool
 }
 
-func startNativePTY(workspace string, cols, rows int) (*ptySession, error) {
-	return startNativePTYWithEnv(workspace, cols, rows, nil)
-}
-
 func startNativePTYWithEnv(workspace string, _, _ int, extraEnv map[string]string) (*ptySession, error) {
 	absRoot, err := filepath.Abs(strings.TrimSpace(workspace))
 	if err != nil {
