@@ -2,6 +2,7 @@ package idecore
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -228,5 +229,49 @@ func TestGitHubMonitor_BaselineThenNotify(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timeout waiting for third sync")
+	}
+}
+
+// A detecção de "workspace GitHub" (varredura + git por repositório) rodava a
+// cada poll; agora uma detecção positiva vale por githubDetectTTL e uma falha
+// de listagem força nova detecção.
+func TestGitHubMonitorCachesPositiveDetection(t *testing.T) {
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	detections := 0
+	failList := false
+	mon := NewGitHubMonitor(nil)
+	mon.NowFn = func() time.Time { return now }
+	mon.IsGitHubFn = func(context.Context, string) bool {
+		detections++
+		return true
+	}
+	mon.ListPRsFn = func(context.Context, string) ([]ProjectPullRequest, error) {
+		if failList {
+			return nil, errors.New("falha simulada")
+		}
+		return []ProjectPullRequest{{Number: 1, Title: "PR"}}, nil
+	}
+	w := &githubWatchWorker{workspace: "/tmp/acme-app"}
+
+	for i := 0; i < 5; i++ {
+		mon.pollOnce(context.Background(), "", w)
+		now = now.Add(time.Minute)
+	}
+	if detections != 1 {
+		t.Fatalf("5 polls em 5 min deveriam detectar 1 vez, detectaram %d", detections)
+	}
+
+	now = now.Add(githubDetectTTL)
+	mon.pollOnce(context.Background(), "", w)
+	if detections != 2 {
+		t.Fatalf("após o TTL a detecção deveria ser refeita; total %d", detections)
+	}
+
+	failList = true
+	mon.pollOnce(context.Background(), "", w) // falha: invalida o cache.
+	failList = false
+	mon.pollOnce(context.Background(), "", w)
+	if detections != 3 {
+		t.Fatalf("falha de listagem deveria forçar nova detecção; total %d", detections)
 	}
 }

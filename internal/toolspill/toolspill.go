@@ -74,7 +74,7 @@ var pinnedTools = map[string]bool{
 
 // secretPatterns redacts obvious credential shapes before a payload is
 // persisted to disk (the inline preview gets the same treatment).
-var secretPatterns = regexp.MustCompile(`(?i)\b(sk-[a-z0-9_-]{16,}|ghp_[a-z0-9]{20,}|gho_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|xox[baprs]-[a-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9a-z_-]{30,}|eyJhbGciOiJ[0-9a-zA-Z._-]{20,})`)
+var secretPatterns = regexp.MustCompile(`(?i)\b(sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|xox[baprs]-[a-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9a-z_-]{30,}|eyJhbGciOiJ[0-9a-zA-Z._-]{20,})`)
 
 // Config controls one spill callback. Zero fields fall back to defaults.
 type Config struct {
@@ -336,12 +336,70 @@ func NewAfterToolCallback(cfg Config, store *Store, mon *Monitor) llmagent.After
 // RedactSecrets masks common credential shapes in a payload before it is
 // persisted or previewed inline.
 func RedactSecrets(s string) string {
-	if !strings.Contains(s, "sk-") && !strings.Contains(s, "ghp_") && !strings.Contains(s, "xox") &&
-		!strings.Contains(s, "AKIA") && !strings.Contains(s, "AIza") && !strings.Contains(s, "eyJ") &&
-		!strings.Contains(s, "github_pat_") {
+	if !mayContainSecret(s) {
 		return s
 	}
 	return secretPatterns.ReplaceAllString(s, "[REDACTED]")
+}
+
+// secretPrefixes are the fixed, lower-case beginnings of every alternative of
+// secretPatterns. Keep the two in step: an alternative with no entry here is
+// never redacted, because mayContainSecret skips the regexp.
+var secretPrefixes = []string{"sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xox", "akia", "aiza", "eyj"}
+
+// secretPrefixesByStart indexes secretPrefixes by first byte, in either case,
+// so the scan compares only the prefixes that can begin at each position.
+var secretPrefixesByStart = func() (t [256][]string) {
+	for _, p := range secretPrefixes {
+		t[p[0]] = append(t[p[0]], p)
+		upper := p[0] &^ 0x20
+		t[upper] = append(t[upper], p)
+	}
+	return t
+}()
+
+// mayContainSecret is the cheap pre-check of RedactSecrets: it must be true
+// for every string secretPatterns can match (the regexp is case-insensitive,
+// so the comparison folds case too). It may be true for strings with no secret.
+func mayContainSecret(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			// (?i) also folds U+017F (long s) to "s" and U+212A (Kelvin sign)
+			// to "k". Text with either goes to the regexp.
+			if c == 0xC5 && i+1 < len(s) && s[i+1] == 0xBF {
+				return true
+			}
+			if c == 0xE2 && i+2 < len(s) && s[i+1] == 0x84 && s[i+2] == 0xAA {
+				return true
+			}
+			continue
+		}
+		for _, p := range secretPrefixesByStart[c] {
+			if hasPrefixFoldASCII(s[i:], p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasPrefixFoldASCII reports whether s starts with prefix, ignoring ASCII
+// case. prefix must be lower-case.
+func hasPrefixFoldASCII(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func sanitizeToolName(name string) string {

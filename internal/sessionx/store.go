@@ -5,11 +5,13 @@
 package sessionx
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"iter"
 	"maps"
 	"os"
@@ -22,6 +24,7 @@ import (
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
+	"github.com/gilvan-Borges/HiveMind/internal/fslockx"
 	"github.com/gilvan-Borges/HiveMind/internal/strx"
 	"github.com/gilvan-Borges/HiveMind/internal/workspace"
 )
@@ -31,6 +34,17 @@ const (
 	AppName = "hivemind"
 	// UserID is the local operator. The CLI is single-user.
 	UserID = "local"
+
+	// indexTimestampSlack bounds how far index.json may lag behind a session
+	// file when UpdatedAt is the only field that changed. An event that only
+	// bumps the timestamp by less than this does not rewrite the index.
+	indexTimestampSlack = time.Second
+	// indexLockTimeout is how long an index rewrite waits for the
+	// cross-process lock before going on without it.
+	indexLockTimeout = 500 * time.Millisecond
+	// indexLockBackoff is how long the lock is skipped after one timeout, so a
+	// filesystem without advisory locks does not stall every append.
+	indexLockBackoff = 30 * time.Second
 )
 
 // Meta is the summary shown by `hivemind session list` and IDE session telemetry.
@@ -48,11 +62,23 @@ type Meta struct {
 }
 
 // Store implements session.Service on top of one JSON file per session.
+//
+// Several Stores (in this process and in others) can point at the same
+// directory, so index.json is shared state: a Store never rewrites it from
+// memory alone, it merges with what is on disk first (see syncIndexLocked).
 type Store struct {
-	dir         string
-	mu          sync.Mutex
-	live        map[string]*fileSession
-	metas       map[string]Meta
+	dir   string
+	mu    sync.Mutex
+	live  map[string]*fileSession
+	metas map[string]Meta
+	// synced is index.json as this Store last read or wrote it.
+	synced map[string]Meta
+	// dirty holds the sessions this Store persisted since its last index
+	// write. Only those win a merge; every other entry follows the disk.
+	dirty map[string]struct{}
+	// deleted holds sessions this Store removed while index.json still lists
+	// them, so a merge does not bring them back.
+	deleted     map[string]struct{}
 	indexLoaded bool
 }
 
@@ -63,7 +89,14 @@ func Open(workspaceRoot string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, live: map[string]*fileSession{}, metas: map[string]Meta{}}, nil
+	return &Store{
+		dir:     dir,
+		live:    map[string]*fileSession{},
+		metas:   map[string]Meta{},
+		synced:  map[string]Meta{},
+		dirty:   map[string]struct{}{},
+		deleted: map[string]struct{}{},
+	}, nil
 }
 
 // Create implements session.Service.
@@ -101,10 +134,9 @@ func (s *Store) Create(ctx context.Context, req *session.CreateRequest) (*sessio
 	fs.objective, _ = fs.state["objective"].(string)
 	fs.jiraKey, _ = fs.state["jira_key"].(string)
 	s.live[id] = fs
-	meta := fs.metaNoLock()
 	s.mu.Unlock()
 
-	if err := fs.persist(meta); err != nil {
+	if err := fs.persist(); err != nil {
 		s.mu.Lock()
 		delete(s.live, id)
 		s.mu.Unlock()
@@ -170,16 +202,25 @@ func (s *Store) Delete(_ context.Context, req *session.DeleteRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = s.ensureIndexLocked()
+	// A file that stays behind would be listed again by the next Store that
+	// reconciles the index with the directory, so report it instead.
+	if err := os.Remove(s.path(req.SessionID)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remover sessão %s: %w", req.SessionID, err)
+	}
 	delete(s.live, req.SessionID)
 	delete(s.metas, req.SessionID)
-	_ = os.Remove(s.path(req.SessionID))
+	if s.deleted == nil {
+		s.deleted = map[string]struct{}{}
+	}
+	s.deleted[req.SessionID] = struct{}{}
 	s.writeIndexLocked()
 	return nil
 }
 
 func validSessionID(id string) bool {
 	trimmed := strings.TrimSpace(id)
-	if trimmed == "" || trimmed != id || strings.EqualFold(trimmed, "index") {
+	// index.json and reads.json live next to the session files.
+	if trimmed == "" || trimmed != id || strings.EqualFold(trimmed, "index") || strings.EqualFold(trimmed, "reads") {
 		return false
 	}
 	if strings.Contains(trimmed, "..") || strings.ContainsAny(trimmed, `/\:*?"<>|`) {
@@ -214,27 +255,40 @@ func (s *Store) AppendEvent(ctx context.Context, cur session.Session, event *ses
 		fs.state[k] = v
 	}
 	fs.events = append(fs.events, cloneEvent(event))
+	fs.tokens.add(event)
 	fs.updatedAt = event.Timestamp
-	meta := fs.metaNoLock()
 	fs.mu.Unlock()
-	return fs.persist(meta)
+	return fs.persist()
 }
 
-// ListMeta returns session summaries, newest last.
+// ListMeta returns session summaries, newest last. It includes sessions that
+// other Stores of the same directory created after this one loaded the index.
 func (s *Store) ListMeta() ([]Meta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.ensureIndexLocked(); err != nil {
+	if s.indexLoaded {
+		// Best effort: on a read error the last known list is still served.
+		_ = s.syncIndexLocked(false)
+	} else if err := s.ensureIndexLocked(); err != nil {
 		return nil, err
 	}
-	entries := make([]Meta, 0, len(s.metas))
-	for _, m := range s.metas {
+	return sortedMetas(s.metas), nil
+}
+
+// sortedMetas returns the entries oldest first. Ties are broken by ID so the
+// order does not depend on map iteration.
+func sortedMetas(metas map[string]Meta) []Meta {
+	entries := make([]Meta, 0, len(metas))
+	for _, m := range metas {
 		entries = append(entries, m)
 	}
 	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].UpdatedAt.Equal(entries[j].UpdatedAt) {
+			return entries[i].ID < entries[j].ID
+		}
 		return entries[i].UpdatedAt.Before(entries[j].UpdatedAt)
 	})
-	return entries, nil
+	return entries
 }
 
 // SetObjective updates the fields shown in the session list and the state keys
@@ -253,9 +307,8 @@ func SetObjective(sess session.Session, objective, jiraKey string) error {
 	fs.objective = objective
 	fs.jiraKey = jiraKey
 	fs.updatedAt = time.Now().UTC()
-	meta := fs.metaNoLock()
 	fs.mu.Unlock()
-	return fs.persist(meta)
+	return fs.persist()
 }
 
 // UpdateState updates multiple state keys on sess and persists the snapshot to disk.
@@ -275,9 +328,8 @@ func UpdateState(sess session.Session, updates map[string]any) error {
 		fs.state[k] = v
 	}
 	fs.updatedAt = time.Now().UTC()
-	meta := fs.metaNoLock()
 	fs.mu.Unlock()
-	return fs.persist(meta)
+	return fs.persist()
 }
 
 // CompactOldToolOutputs trims bulky FunctionResponse payloads (such as read_file,
@@ -357,9 +409,8 @@ func CompactOldToolOutputs(sess session.Session, keepRecentEvents int) error {
 		fs.mu.Unlock()
 		return nil
 	}
-	meta := fs.metaNoLock()
 	fs.mu.Unlock()
-	return fs.persist(meta)
+	return fs.persist()
 }
 
 func unwrap(sess session.Session) (*fileSession, bool) {
@@ -399,6 +450,7 @@ func (s *Store) load(id string) (*fileSession, error) {
 		updatedAt: rec.UpdatedAt,
 		objective: rec.Objective,
 		jiraKey:   rec.JiraKey,
+		tokens:    sumTokens(rec.Events),
 		store:     s,
 	}
 	if fs.state == nil {
@@ -455,7 +507,13 @@ func sanitizeSessionEventCallIDs(events []*session.Event) {
 					newID = fmt.Sprintf("hm-call-%d-%d", ei, pi)
 				}
 				usedCallIDs[newID] = true
-				fc.ID = newID
+				if fc.ID != newID {
+					fixedPart, fixedCall := *part, *fc
+					fixedCall.ID = newID
+					fixedPart.FunctionCall = &fixedCall
+					part = &fixedPart
+					partsChanged = true
+				}
 				pending = append(pending, pendingCall{
 					origID: origID,
 					newID:  newID,
@@ -495,7 +553,13 @@ func sanitizeSessionEventCallIDs(events []*session.Event) {
 				}
 				if matchedIdx >= 0 {
 					pending[matchedIdx].used = true
-					fr.ID = pending[matchedIdx].newID
+					if newID := pending[matchedIdx].newID; fr.ID != newID {
+						fixedPart, fixedResp := *part, *fr
+						fixedResp.ID = newID
+						fixedPart.FunctionResponse = &fixedResp
+						part = &fixedPart
+						partsChanged = true
+					}
 					keptParts = append(keptParts, part)
 				} else {
 					// Orphaned FunctionResponse with no pending FunctionCall: drop it so OpenAI/OpenRouter
@@ -510,31 +574,176 @@ func sanitizeSessionEventCallIDs(events []*session.Event) {
 			if len(keptParts) == 0 {
 				keptParts = []*genai.Part{{Text: "ok"}}
 			}
-			ev.LLMResponse.Content.Parts = keptParts
+			// Copy on write: persist and the readers of an open session use the
+			// same event pointers without holding the session lock.
+			fixedEvent, fixedContent := *ev, *ev.LLMResponse.Content
+			fixedContent.Parts = keptParts
+			fixedEvent.LLMResponse.Content = &fixedContent
+			events[ei] = &fixedEvent
 		}
 	}
 }
 
-func (s *Store) readIndexLocked() ([]Meta, error) {
+// readIndexFile reads index.json. ok is false when the file is missing or is
+// not valid JSON; both mean "rebuild from the session files". err is only an
+// I/O failure.
+func (s *Store) readIndexFile() (metas []Meta, ok bool, err error) {
 	data, err := os.ReadFile(s.indexPath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, false, nil
 		}
-		return nil, err
+		return nil, false, err
 	}
 	var idx struct {
 		Sessions []Meta `json:"sessions"`
 	}
 	if err := json.Unmarshal(data, &idx); err != nil {
-		return nil, err
+		return nil, false, nil
 	}
-	sort.Slice(idx.Sessions, func(i, j int) bool {
-		return idx.Sessions[i].UpdatedAt.Before(idx.Sessions[j].UpdatedAt)
-	})
-	return idx.Sessions, nil
+	return idx.Sessions, true, nil
 }
 
+// sessionFilesLocked lists the session IDs that have a file in the directory.
+func (s *Store) sessionFilesLocked() (map[string]struct{}, bool) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, false
+	}
+	ids := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		id, isJSON := strings.CutSuffix(e.Name(), ".json")
+		if !isJSON || e.IsDir() || !validSessionID(id) {
+			continue
+		}
+		ids[id] = struct{}{}
+	}
+	return ids, true
+}
+
+// metaFromFile builds the index entry of a session from its file. It is the
+// slow path, used only for a session file the index does not list.
+func (s *Store) metaFromFile(id string) (Meta, bool) {
+	fs, err := s.load(id)
+	if err != nil || fs.id != id {
+		return Meta{}, false
+	}
+	return fs.metaNoLock(), true
+}
+
+func metaEqual(a, b Meta) bool {
+	return a.UpdatedAt.Equal(b.UpdatedAt) && sameMetaIgnoringTime(a, b)
+}
+
+func sameMetaIgnoringTime(a, b Meta) bool {
+	a.UpdatedAt, b.UpdatedAt = time.Time{}, time.Time{}
+	return a == b
+}
+
+func metasEqual(a, b map[string]Meta) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, m := range a {
+		other, ok := b[id]
+		if !ok || !metaEqual(m, other) {
+			return false
+		}
+	}
+	return true
+}
+
+// syncIndexLocked merges index.json from disk into s.metas. Caller holds s.mu.
+//
+// Entries this Store persisted since its last index write (s.dirty) win, unless
+// another Store indexed a newer state of the same session meanwhile. Every
+// other entry comes from disk, so sessions created, updated or removed by
+// another Store show up here instead of being overwritten on the next write.
+// With scanDir, or when the index is missing or corrupt, the directory is also
+// read: entries whose file is gone are dropped and session files the index
+// does not list are added back.
+func (s *Store) syncIndexLocked(scanDir bool) error {
+	disk, ok, err := s.readIndexFile()
+	if err != nil {
+		return err
+	}
+	var files map[string]struct{}
+	scanned := false
+	if scanDir || !ok {
+		files, scanned = s.sessionFilesLocked()
+	}
+	exists := func(id string) bool {
+		if scanned {
+			_, found := files[id]
+			return found
+		}
+		_, statErr := os.Stat(s.path(id))
+		return statErr == nil
+	}
+	if s.deleted == nil {
+		s.deleted = map[string]struct{}{}
+	}
+
+	merged := make(map[string]Meta, len(disk)+len(s.metas))
+	synced := make(map[string]Meta, len(disk))
+	for _, m := range disk {
+		if !validSessionID(m.ID) {
+			continue
+		}
+		synced[m.ID] = m
+		if _, gone := s.deleted[m.ID]; gone {
+			continue
+		}
+		if scanned && !exists(m.ID) {
+			// Listed but the file is gone: keep it out of the next write too.
+			s.deleted[m.ID] = struct{}{}
+			continue
+		}
+		merged[m.ID] = m
+	}
+	for id, mine := range s.metas {
+		_, onDisk := merged[id]
+		if _, changedHere := s.dirty[id]; !changedHere {
+			// Not changed here: the disk decides, removal included. Without a
+			// usable index the entries already known are kept instead.
+			if ok || onDisk {
+				continue
+			}
+		} else if theirs, prev := merged[id], s.synced[id]; onDisk && !metaEqual(theirs, prev) && theirs.UpdatedAt.After(mine.UpdatedAt) {
+			// Changed here, but another Store that also has the session open
+			// indexed a newer state since our last sync: the newest wins.
+			delete(s.dirty, id)
+			continue
+		}
+		if !onDisk && !exists(id) {
+			continue
+		}
+		merged[id] = mine
+	}
+	for id := range files {
+		if _, known := merged[id]; known {
+			continue
+		}
+		if _, gone := s.deleted[id]; gone {
+			continue
+		}
+		if m, found := s.metaFromFile(id); found {
+			merged[id] = m
+		}
+	}
+	// A tombstone is only needed while the index still lists the session.
+	for id := range s.deleted {
+		if _, listed := synced[id]; !listed {
+			delete(s.deleted, id)
+		}
+	}
+	s.metas, s.synced = merged, synced
+	return nil
+}
+
+// ensureIndexLocked loads the index once per Store, reconciled with the
+// session files; a missing, corrupt or incomplete index.json is written back
+// repaired.
 func (s *Store) ensureIndexLocked() error {
 	if s.indexLoaded {
 		return nil
@@ -542,16 +751,8 @@ func (s *Store) ensureIndexLocked() error {
 	if s.metas == nil {
 		s.metas = map[string]Meta{}
 	}
-	existing, err := s.readIndexLocked()
-	if err != nil {
+	if err := s.flushIndexLocked(true); err != nil {
 		return err
-	}
-	for _, m := range existing {
-		if _, statErr := os.Stat(s.path(m.ID)); statErr == nil {
-			if _, already := s.metas[m.ID]; !already {
-				s.metas[m.ID] = m
-			}
-		}
 	}
 	s.indexLoaded = true
 	return nil
@@ -561,29 +762,135 @@ func (s *Store) ensureIndexLocked() error {
 // It must not lock a fileSession.
 func (s *Store) writeIndexLocked() {
 	_ = s.ensureIndexLocked()
-	entries := make([]Meta, 0, len(s.metas))
-	for _, m := range s.metas {
-		entries = append(entries, m)
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].UpdatedAt.Before(entries[j].UpdatedAt) })
-	data, err := json.MarshalIndent(struct {
-		Sessions []Meta `json:"sessions"`
-	}{Sessions: entries}, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = atomicWrite(s.indexPath(), data)
+	_ = s.flushIndexLocked(false)
 }
 
+// flushIndexLocked merges with the index on disk and writes the result when it
+// differs, under the cross-process lock so two Stores do not interleave read
+// and write. When index.json exists but cannot be read (on Windows, for
+// instance, while another process replaces it) nothing is written, since the
+// entries in memory alone could erase another Store's sessions. The changes
+// stay dirty for the next write, and the session files are already on disk.
+func (s *Store) flushIndexLocked(scanDir bool) error {
+	release := lockIndex(s.indexPath())
+	defer release()
+	if err := s.syncIndexLocked(scanDir); err != nil {
+		return err
+	}
+	if metasEqual(s.metas, s.synced) {
+		clear(s.dirty)
+		return nil
+	}
+	data, err := json.MarshalIndent(struct {
+		Sessions []Meta `json:"sessions"`
+	}{Sessions: sortedMetas(s.metas)}, "", "  ")
+	if err != nil {
+		return nil
+	}
+	if err := atomicWrite(s.indexPath(), data); err != nil {
+		return nil
+	}
+	s.synced = maps.Clone(s.metas)
+	clear(s.dirty)
+	clear(s.deleted)
+	return nil
+}
+
+// indexWriteDueLocked reports whether meta must reach index.json now. A meta
+// that differs from the indexed one only by an UpdatedAt less than
+// indexTimestampSlack newer can wait for the next write.
+func (s *Store) indexWriteDueLocked(meta Meta) bool {
+	prev, ok := s.synced[meta.ID]
+	if !ok || !sameMetaIgnoringTime(prev, meta) {
+		return true
+	}
+	ahead := meta.UpdatedAt.Sub(prev.UpdatedAt)
+	return ahead < 0 || ahead >= indexTimestampSlack
+}
+
+// indexLock is the in-process side of the lock of one index.json. Stores of the
+// same process queue on mu, so only other processes are left to the polling
+// file lock.
+type indexLock struct {
+	mu sync.Mutex
+	// retryAt is when the file lock is tried again after a timeout. It belongs
+	// to this index alone: the others must not lose their protection.
+	retryAt time.Time
+}
+
+var indexLocks sync.Map // index path -> *indexLock
+
+// lockIndex serialises the read-merge-write of index.json across the Stores of
+// this process and, through the lock file, of other processes. It never fails:
+// when the file lock cannot be taken in time the caller goes on without it,
+// which is no worse than the merge alone.
+func lockIndex(path string) func() {
+	v, _ := indexLocks.LoadOrStore(path, &indexLock{})
+	l := v.(*indexLock)
+	l.mu.Lock()
+	start := time.Now()
+	if start.Before(l.retryAt) {
+		return l.mu.Unlock
+	}
+	release, err := fslockx.Lock(path, indexLockTimeout)
+	if err != nil || release == nil {
+		return l.mu.Unlock
+	}
+	if time.Since(start) >= indexLockTimeout {
+		l.retryAt = start.Add(indexLockBackoff)
+	}
+	return func() {
+		release()
+		l.mu.Unlock()
+	}
+}
+
+// record is the session file. recordHead holds every field but the events so
+// encode can write the events one at a time.
 type record struct {
-	ID        string           `json:"id"`
-	AppName   string           `json:"appName"`
-	UserID    string           `json:"userId"`
-	UpdatedAt time.Time        `json:"updatedAt"`
-	Objective string           `json:"objective,omitempty"`
-	JiraKey   string           `json:"jiraKey,omitempty"`
-	State     map[string]any   `json:"state"`
-	Events    []*session.Event `json:"events"`
+	recordHead
+	Events []*session.Event `json:"events"`
+}
+
+type recordHead struct {
+	ID        string         `json:"id"`
+	AppName   string         `json:"appName"`
+	UserID    string         `json:"userId"`
+	UpdatedAt time.Time      `json:"updatedAt"`
+	Objective string         `json:"objective,omitempty"`
+	JiraKey   string         `json:"jiraKey,omitempty"`
+	State     map[string]any `json:"state"`
+}
+
+// encode writes rec as the JSON document json.Marshal(rec) would produce, apart
+// from a line break after each event. Marshalling the record in one call
+// builds the whole document in a buffer that is regrown and thrown away on
+// every append; here only one event is in memory at a time.
+func (rec record) encode(w io.Writer) error {
+	head, err := json.Marshal(rec.recordHead)
+	if err != nil {
+		return err
+	}
+	bw := bufio.NewWriterSize(w, 64<<10)
+	_, _ = bw.Write(head[:len(head)-1]) // reopen the object: drop the closing brace
+	_, _ = bw.WriteString(`,"events":`)
+	if rec.Events == nil {
+		_, _ = bw.WriteString("null")
+	} else {
+		_ = bw.WriteByte('[')
+		enc := json.NewEncoder(bw)
+		for i, ev := range rec.Events {
+			if i > 0 {
+				_ = bw.WriteByte(',')
+			}
+			if err := enc.Encode(ev); err != nil {
+				return err
+			}
+		}
+		_ = bw.WriteByte(']')
+	}
+	_, _ = bw.WriteString("}\n")
+	return bw.Flush()
 }
 
 type fileSession struct {
@@ -597,7 +904,38 @@ type fileSession struct {
 	updatedAt time.Time
 	objective string
 	jiraKey   string
-	store     *Store
+	// tokens is the usage total of events. Every path that adds an event must
+	// update it (see AppendEvent and load).
+	tokens tokenTotals
+	store  *Store
+}
+
+// tokenTotals is the usage summary the index stores for a session.
+type tokenTotals struct {
+	in, out, total, cached int64
+}
+
+func (t *tokenTotals) add(ev *session.Event) {
+	if ev == nil || ev.Partial || ev.LLMResponse.UsageMetadata == nil {
+		return
+	}
+	u := ev.LLMResponse.UsageMetadata
+	t.in += int64(u.PromptTokenCount)
+	t.out += int64(u.CandidatesTokenCount)
+	t.cached += int64(u.CachedContentTokenCount)
+	total := int64(u.TotalTokenCount)
+	if total == 0 && (u.PromptTokenCount > 0 || u.CandidatesTokenCount > 0) {
+		total = int64(u.PromptTokenCount) + int64(u.CandidatesTokenCount)
+	}
+	t.total += total
+}
+
+func sumTokens(events []*session.Event) tokenTotals {
+	var t tokenTotals
+	for _, ev := range events {
+		t.add(ev)
+	}
+	return t
 }
 
 func (s *fileSession) ID() string      { return s.id }
@@ -655,36 +993,23 @@ func cloneEvent(ev *session.Event) *session.Event {
 }
 
 func (s *fileSession) metaNoLock() Meta {
-	var inTok, outTok, totTok, cachedTok int64
-	for _, ev := range s.events {
-		if ev == nil || ev.Partial || ev.LLMResponse.UsageMetadata == nil {
-			continue
-		}
-		u := ev.LLMResponse.UsageMetadata
-		inTok += int64(u.PromptTokenCount)
-		outTok += int64(u.CandidatesTokenCount)
-		cachedTok += int64(u.CachedContentTokenCount)
-		t := int64(u.TotalTokenCount)
-		if t == 0 && (u.PromptTokenCount > 0 || u.CandidatesTokenCount > 0) {
-			t = int64(u.PromptTokenCount) + int64(u.CandidatesTokenCount)
-		}
-		totTok += t
-	}
 	kind, _ := s.state["conversationKind"].(string)
 	return Meta{
 		ID:               s.id,
 		UpdatedAt:        s.updatedAt,
 		Objective:        s.objective,
 		JiraKey:          s.jiraKey,
-		InputTokens:      inTok,
-		OutputTokens:     outTok,
-		TotalTokens:      totTok,
-		CachedReadTokens: cachedTok,
+		InputTokens:      s.tokens.in,
+		OutputTokens:     s.tokens.out,
+		TotalTokens:      s.tokens.total,
+		CachedReadTokens: s.tokens.cached,
 		Kind:             kind,
 	}
 }
 
-func (s *fileSession) persist(_ Meta) error {
+// persist writes the session file and, when the index entry changed, the index.
+// The file is compact JSON; older indented files are read the same way.
+func (s *fileSession) persist() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -693,28 +1018,23 @@ func (s *fileSession) persist(_ Meta) error {
 	meta := s.metaNoLock()
 	s.mu.RUnlock()
 
-	data, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := atomicWrite(s.store.path(s.id), data); err != nil {
+	if err := atomicWriteFunc(s.store.path(s.id), rec.encode); err != nil {
 		return err
 	}
 	s.store.mu.Lock()
 	_ = s.store.ensureIndexLocked()
 	s.store.metas[s.id] = meta
-	s.store.writeIndexLocked()
+	if s.store.dirty == nil {
+		s.store.dirty = map[string]struct{}{}
+	}
+	s.store.dirty[s.id] = struct{}{}
+	// The file exists again, whatever this Store deleted before.
+	delete(s.store.deleted, s.id)
+	if s.store.indexWriteDueLocked(meta) {
+		_ = s.store.flushIndexLocked(false)
+	}
 	s.store.mu.Unlock()
 	return nil
-}
-
-func (s *fileSession) writeLocked() error {
-	rec := s.snapshot()
-	data, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return err
-	}
-	return atomicWrite(s.store.path(s.id), data)
 }
 
 func (s *fileSession) snapshot() record {
@@ -727,8 +1047,11 @@ func (s *fileSession) snapshot() record {
 	}
 	events := append([]*session.Event(nil), s.events...)
 	return record{
-		ID: s.id, AppName: s.appName, UserID: s.userID, UpdatedAt: s.updatedAt,
-		Objective: s.objective, JiraKey: s.jiraKey, State: state, Events: events,
+		recordHead: recordHead{
+			ID: s.id, AppName: s.appName, UserID: s.userID, UpdatedAt: s.updatedAt,
+			Objective: s.objective, JiraKey: s.jiraKey, State: state,
+		},
+		Events: events,
 	}
 }
 
@@ -824,13 +1147,22 @@ func newID() string {
 }
 
 func atomicWrite(path string, data []byte) error {
+	return atomicWriteFunc(path, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// atomicWriteFunc writes what fill produces to a temporary file and renames it
+// over path.
+func atomicWriteFunc(path string, fill func(io.Writer) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	_ = f.Chmod(0o600)
-	if _, err := f.Write(data); err != nil {
+	if err := fill(f); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		return err

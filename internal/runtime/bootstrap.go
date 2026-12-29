@@ -4,8 +4,12 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -18,8 +22,8 @@ import (
 	"github.com/gilvan-Borges/HiveMind/internal/mcpx"
 	"github.com/gilvan-Borges/HiveMind/internal/orchestrator"
 	"github.com/gilvan-Borges/HiveMind/internal/sessionx"
-	"github.com/gilvan-Borges/HiveMind/internal/skillx"
 	"github.com/gilvan-Borges/HiveMind/internal/shellx"
+	"github.com/gilvan-Borges/HiveMind/internal/skillx"
 	"github.com/gilvan-Borges/HiveMind/internal/team"
 	"github.com/gilvan-Borges/HiveMind/internal/workerx"
 )
@@ -27,17 +31,46 @@ import (
 // MCPPool maintains warm per-workspace MCP hosts across turns so the IDE and daemon
 // avoid cold spawning servers on every run.
 type MCPPool struct {
-	mu      sync.Mutex
-	hosts   map[string]*mcpx.Host
-	startFn func(ctx context.Context, workspace string) *mcpx.Host
+	mu       sync.Mutex
+	hosts    map[string]*pooledHost
+	startFn  func(ctx context.Context, workspace string) *mcpx.Host
+	digestFn func(workspace string) string
+	closeFn  func(*mcpx.Host)
+}
+
+// pooledHost é um host aquecido, com quantas execuções o usam e a impressão da
+// config com que ele subiu. retired guarda os hosts trocados por uma config
+// nova que ainda têm execução em andamento.
+type pooledHost struct {
+	host    *mcpx.Host
+	digest  string
+	refs    int
+	retired []*pooledHost
 }
 
 // NewMCPPool constructs a workspace-scoped MCP pool.
 func NewMCPPool() *MCPPool {
 	return &MCPPool{
-		hosts:   make(map[string]*mcpx.Host),
-		startFn: mcpx.Start,
+		hosts:    make(map[string]*pooledHost),
+		startFn:  mcpx.Start,
+		digestFn: mcpConfigDigest,
+		closeFn:  func(h *mcpx.Host) { _ = h.Close() },
 	}
+}
+
+// mcpConfigDigest resume a config MCP efetiva do workspace. Vazio quando ela
+// não pode ser lida: nesse caso o host atual continua valendo.
+func mcpConfigDigest(workspace string) string {
+	cfg, err := mcpx.Load(workspace)
+	if err != nil {
+		return ""
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func poolKey(workspace string) string {
@@ -52,26 +85,77 @@ func poolKey(workspace string) string {
 }
 
 // Acquire returns the existing warm MCP host for workspace or starts one lazily.
+// The caller never gives the host back, so it stays open until
+// ReleaseWorkspace or CloseAll. Runs use acquire, which counts them.
 func (p *MCPPool) Acquire(ctx context.Context, workspace string) *mcpx.Host {
+	h, _ := p.acquire(ctx, workspace)
+	return h
+}
+
+// acquire devolve o host do workspace e a função que encerra este uso. Se a
+// config MCP mudou desde que o host subiu (um servidor ligado ou desligado no
+// painel), sobe um host novo; o antigo fecha quando a última execução que o
+// usa terminar, nunca no meio dela.
+func (p *MCPPool) acquire(ctx context.Context, workspace string) (*mcpx.Host, func()) {
 	if p == nil {
-		return mcpx.Start(ctx, workspace)
+		h := mcpx.Start(ctx, workspace)
+		return h, func() { _ = h.Close() }
 	}
 	key := poolKey(workspace)
+	digest := p.digestFn(workspace)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.hosts == nil {
-		p.hosts = make(map[string]*mcpx.Host)
+	cur := p.hosts[key]
+	if cur != nil && digest != "" && digest != cur.digest {
+		next := &pooledHost{retired: cur.retired}
+		cur.retired = nil
+		if cur.refs == 0 {
+			// Fecha antes de subir o novo: servidores que disputam porta ou
+			// perfil não chegam a rodar em dobro.
+			p.closeFn(cur.host)
+		} else {
+			next.retired = append(next.retired, cur)
+		}
+		next.host = p.startFn(ctx, workspace)
+		next.digest = digest
+		p.hosts[key] = next
+		cur = next
 	}
-	if h, ok := p.hosts[key]; ok && h != nil {
-		return h
+	if cur == nil {
+		cur = &pooledHost{host: p.startFn(ctx, workspace), digest: digest}
+		p.hosts[key] = cur
 	}
-	start := p.startFn
-	if start == nil {
-		start = mcpx.Start
+	cur.refs++
+	var once sync.Once
+	return cur.host, func() { once.Do(func() { p.release(key, cur) }) }
+}
+
+// release encerra um uso de e. O host atual do workspace continua aquecido; um
+// host já trocado fecha aqui.
+func (p *MCPPool) release(key string, e *pooledHost) {
+	p.mu.Lock()
+	e.refs--
+	drop := false
+	if cur := p.hosts[key]; cur != nil && e.refs == 0 {
+		if i := slices.Index(cur.retired, e); i >= 0 {
+			cur.retired = slices.Delete(cur.retired, i, i+1)
+			drop = true
+		}
 	}
-	h := start(ctx, workspace)
-	p.hosts[key] = h
-	return h
+	p.mu.Unlock()
+	if drop {
+		p.closeFn(e.host)
+	}
+}
+
+func (p *MCPPool) closeEntry(e *pooledHost) {
+	if e == nil {
+		return
+	}
+	p.closeFn(e.host)
+	for _, old := range e.retired {
+		p.closeFn(old.host)
+	}
 }
 
 // ReleaseWorkspace closes and removes the warm MCP host for workspace.
@@ -81,12 +165,10 @@ func (p *MCPPool) ReleaseWorkspace(workspace string) {
 	}
 	key := poolKey(workspace)
 	p.mu.Lock()
-	h := p.hosts[key]
+	e := p.hosts[key]
 	delete(p.hosts, key)
 	p.mu.Unlock()
-	if h != nil {
-		_ = h.Close()
-	}
+	p.closeEntry(e)
 }
 
 // CloseAll shuts down every pooled MCP host.
@@ -96,12 +178,10 @@ func (p *MCPPool) CloseAll() {
 	}
 	p.mu.Lock()
 	all := p.hosts
-	p.hosts = make(map[string]*mcpx.Host)
+	p.hosts = make(map[string]*pooledHost)
 	p.mu.Unlock()
-	for _, h := range all {
-		if h != nil {
-			_ = h.Close()
-		}
+	for _, e := range all {
+		p.closeEntry(e)
 	}
 }
 
@@ -178,7 +258,7 @@ func BuildRunner(ctx context.Context, opts RunnerOptions) (*orchestrator.Runner,
 	case opts.DisableMCP:
 		mcpHost = nil
 	case opts.MCPPool != nil:
-		mcpHost = opts.MCPPool.Acquire(ctx, ws)
+		mcpHost, cleanup = opts.MCPPool.acquire(ctx, ws)
 	default:
 		mcpHost = mcpx.Start(ctx, ws)
 		cleanup = func() { _ = mcpHost.Close() }

@@ -1,4 +1,4 @@
-﻿// package diffscan implements deterministic unified-diff parsing, hunk line-range
+// package diffscan implements deterministic unified-diff parsing, hunk line-range
 // mapping, and static pre-LLM code-review scanning (inspired by alibaba/open-code-review)
 // so HiveMind PR reviewers get high-precision, line-accurate findings and spend
 // far fewer tokens.
@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/gilvan-Borges/HiveMind/internal/strx"
 )
 
 // Severity classifies a deterministic review finding.
@@ -76,9 +78,9 @@ type Report struct {
 var reHunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
 // ParsePatchAddedLines parses a unified diff patch and returns:
-// 1. All added lines with their exact 1-based new-file line numbers.
-// 2. Merged inclusive LineRanges of all new-file lines present in the diff
-//    (both context and added lines are commentable in GitHub PR reviews).
+//  1. All added lines with their exact 1-based new-file line numbers.
+//  2. Merged inclusive LineRanges of all new-file lines present in the diff
+//     (both context and added lines are commentable in GitHub PR reviews).
 func ParsePatchAddedLines(patch string) ([]AddedLine, []LineRange) {
 	if strings.TrimSpace(patch) == "" {
 		return nil, nil
@@ -158,39 +160,39 @@ var rules = []rule{
 	{
 		id:       "hardcoded-secret",
 		severity: SeverityP0,
-		message:  "PossÃ­vel segredo/token hardcoded no diff; mova para variÃ¡vel de ambiente ou cofre.",
+		message:  "Possível segredo/token hardcoded no diff; mova para variável de ambiente ou cofre.",
 		pattern:  regexp.MustCompile(`(?i)(?:sk-[a-z0-9]{16,}|ghp_[a-z0-9]{20,}|AIza[0-9A-Za-z\-_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)`),
 	},
 	{
 		id:       "xss-dom-sink",
 		severity: SeverityP0,
-		message:  "AtribuiÃ§Ã£o direta a DOM/HTML sem sanitizaÃ§Ã£o (`innerHTML`/`dangerouslySetInnerHTML`); risco de XSS.",
+		message:  "Atribuição direta a DOM/HTML sem sanitização (`innerHTML`/`dangerouslySetInnerHTML`); risco de XSS.",
 		pattern:  regexp.MustCompile(`(?:\.innerHTML\s*=|dangerouslySetInnerHTML)`),
 	},
 	{
 		id:       "dynamic-eval",
 		severity: SeverityP0,
-		message:  "Uso de `eval(` / `new Function(`; risco de execuÃ§Ã£o arbitrÃ¡ria de cÃ³digo.",
+		message:  "Uso de `eval(` / `new Function(`; risco de execução arbitrária de código.",
 		pattern:  regexp.MustCompile(`\b(?:eval\s*\(|new\s+Function\s*\()`),
 	},
 	{
 		id:        "shell-exec-interp",
 		severity:  SeverityP0,
-		message:   "ExecuÃ§Ã£o via subshell (`sh -c` / `cmd /c`) â€” verifique se nÃ£o hÃ¡ concatenaÃ§Ã£o de entrada nÃ£o confiÃ¡vel.",
+		message:   "Execução via subshell (`sh -c` / `cmd /c`) — verifique se não há concatenação de entrada não confiável.",
 		skipTests: true,
 		pattern:   regexp.MustCompile(`(?:exec\.Command(?:Context)?\([^)]*"(?:sh|bash|cmd)"[^)]*"(?:-c|/c)"|os\.system\s*\(|Runtime\.getRuntime\(\)\.exec\s*\()`),
 	},
 	{
 		id:        "sql-concat",
 		severity:  SeverityP0,
-		message:   "PossÃ­vel concatenaÃ§Ã£o/interpolaÃ§Ã£o de SQL em string; prefira placeholders/prepared statements.",
+		message:   "Possível concatenação/interpolação de SQL em string; prefira placeholders/prepared statements.",
 		skipTests: true,
 		pattern:   regexp.MustCompile(`(?i)(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+[^"'\n]*(\+\s*[A-Za-z_]|fmt\.Sprintf|\$\{)`),
 	},
 	{
 		id:        "panic-or-unwrap",
 		severity:  SeverityP1,
-		message:   "Chamada a `panic(` / `.unwrap()` / `!!` em cÃ³digo de produÃ§Ã£o; trate o erro/nulo explicitamente.",
+		message:   "Chamada a `panic(` / `.unwrap()` / `!!` em código de produção; trate o erro/nulo explicitamente.",
 		skipTests: true,
 		pattern:   regexp.MustCompile(`(?:\bpanic\s*\(|\.unwrap\s*\(\)|[A-Za-z0-9_\)\]]!!\.)`),
 	},
@@ -242,10 +244,7 @@ func AnalyzePRFiles(files []FilePatchInput) Report {
 					continue
 				}
 				if rl.pattern.MatchString(ln.Text) {
-					snip := trimmed
-					if len(snip) > 120 {
-						snip = snip[:120] + "â€¦"
-					}
+					snip := strx.TruncateBytes(trimmed, 120, "…")
 					rep.Findings = append(rep.Findings, Finding{
 						Severity:   rl.severity,
 						RuleID:     rl.id,
@@ -270,9 +269,9 @@ func AnalyzePRFiles(files []FilePatchInput) Report {
 // into the PR preloaded dossier before the raw unified diffs.
 func (r Report) FormatDossierSection() string {
 	var b strings.Builder
-	b.WriteString("\n### PrÃ©-AnÃ¡lise DeterminÃ­stica (OpenCodeReview-style)\n")
+	b.WriteString("\n### Pré-Análise Determinística (OpenCodeReview-style)\n")
 	if len(r.Findings) == 0 {
-		b.WriteString("- Nenhum padrÃ£o determinÃ­stico suspeito (segredos, sinks XSS/SQL, panic/catch vazio, debug prints) detectado nas linhas adicionadas.\n")
+		b.WriteString("- Nenhum padrão determinístico suspeito (segredos, sinks XSS/SQL, panic/catch vazio, debug prints) detectado nas linhas adicionadas.\n")
 	} else {
 		const maxFindings = 25
 		shown := len(r.Findings)
@@ -281,17 +280,17 @@ func (r Report) FormatDossierSection() string {
 		}
 		for i := 0; i < shown; i++ {
 			f := r.Findings[i]
-			fmt.Fprintf(&b, "- **[%s Â· %s]** `%s:%d` â€” %s (`%s`)\n",
+			fmt.Fprintf(&b, "- **[%s · %s]** `%s:%d` — %s (`%s`)\n",
 				f.Severity, f.RuleID, f.Filename, f.Line, f.Message, strings.ReplaceAll(f.Snippet, "`", "'"))
 		}
 		if len(r.Findings) > maxFindings {
-			fmt.Fprintf(&b, "- *... e mais %d achado(s) estÃ¡tico(s).*\n", len(r.Findings)-maxFindings)
+			fmt.Fprintf(&b, "- *... e mais %d achado(s) estático(s).*\n", len(r.Findings)-maxFindings)
 		}
 	}
 
 	if len(r.Files) > 0 {
-		b.WriteString("\n### Linhas ElegÃ­veis para ComentÃ¡rio Inline (`github_review_pr` + bloco `suggestion`)\n")
-		b.WriteString("- Para sugerir correÃ§Ã£o exata em linha do diff, inclua `comments: [{path, line, body}]` com bloco ```` ```suggestion ```` quando aplicÃ¡vel.\n")
+		b.WriteString("\n### Linhas Elegíveis para Comentário Inline (`github_review_pr` + bloco `suggestion`)\n")
+		b.WriteString("- Para sugerir correção exata em linha do diff, inclua `comments: [{path, line, body}]` com bloco ```` ```suggestion ```` quando aplicável.\n")
 		const maxFiles = 20
 		shown := len(r.Files)
 		if shown > maxFiles {
@@ -332,4 +331,3 @@ func isTestFilename(name string) bool {
 		strings.Contains(low, "/test/") ||
 		strings.Contains(low, "/tests/")
 }
-

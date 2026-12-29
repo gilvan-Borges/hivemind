@@ -63,7 +63,13 @@ type Update struct {
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
+	// stall aborta o download do artefato quando nenhum byte chega nesse
+	// intervalo. Zero usa artifactStall.
+	stall time.Duration
 }
+
+// artifactStall é quanto o download do instalador pode ficar parado.
+const artifactStall = 30 * time.Second
 
 // New builds a Client with sane defaults.
 func New(baseURL string) *Client {
@@ -136,7 +142,7 @@ func (c *Client) DownloadArtifact(ctx context.Context, upd *Update, destDir stri
 	}
 	dest := filepath.Join(destDir, upd.Artifact.Name)
 	partial := dest + ".part"
-	if err := downloadTo(ctx, c.HTTP, upd.URL, partial, upd.Artifact.Size); err != nil {
+	if err := downloadTo(ctx, c.HTTP, c.stall, upd.URL, partial, upd.Artifact.Size); err != nil {
 		os.Remove(partial)
 		return "", err
 	}
@@ -258,7 +264,44 @@ func (c *Client) get(ctx context.Context, url string, capBytes int64) (io.ReadCl
 	return resp.Body, nil
 }
 
-func downloadTo(ctx context.Context, hc *http.Client, url, destPath string, declaredSize int64) error {
+var errStalled = errors.New("download parado: nenhum dado recebido")
+
+// progressReader rearma o vigia a cada leitura que traz dados.
+type progressReader struct {
+	r     io.Reader
+	timer *time.Timer
+	stall time.Duration
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.timer.Reset(p.stall)
+	}
+	return n, err
+}
+
+// downloadTo baixa url para destPath. http.Client.Timeout conta também a
+// leitura do corpo e abortava o instalador aos 60 s em conexões lentas; aqui o
+// limite é por inatividade (conexão, cabeçalhos ou corpo parados) mais o ctx
+// do chamador.
+func downloadTo(ctx context.Context, hc *http.Client, stall time.Duration, url, destPath string, declaredSize int64) (err error) {
+	if stall <= 0 {
+		stall = artifactStall
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(stall, func() { cancel(errStalled) })
+	defer timer.Stop()
+	defer func() {
+		if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+			err = fmt.Errorf("baixar %s: %w", url, errStalled)
+		}
+	}()
+	noDeadline := *hc
+	noDeadline.Timeout = 0
+	hc = &noDeadline
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -279,7 +322,7 @@ func downloadTo(ctx context.Context, hc *http.Client, url, destPath string, decl
 	if err != nil {
 		return err
 	}
-	written, err := io.Copy(f, io.LimitReader(resp.Body, limit+1))
+	written, err := io.Copy(f, io.LimitReader(&progressReader{r: resp.Body, timer: timer, stall: stall}, limit+1))
 	closeErr := f.Close()
 	if err != nil {
 		return fmt.Errorf("baixar %s: %w", url, err)

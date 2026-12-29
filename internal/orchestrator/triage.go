@@ -395,8 +395,8 @@ func (r *Runner) runTriageChief(ctx context.Context, sess session.Session, msg *
 				if isAutoReview {
 					tokenLimit = r.Project.Settings.AutoReview.EffectiveMaxTokensPerPR(tokenLimit)
 				}
-				if tokenLimit > 0 && r.turnTotalTokens > tokenLimit {
-					return false, "", fmt.Errorf("limite de tokens por execução atingido (%d > %d tokens)", r.turnTotalTokens, tokenLimit)
+				if tot := r.currentTotalTokens(); tokenLimit > 0 && tot > tokenLimit {
+					return false, "", fmt.Errorf("limite de tokens por execução atingido (%d > %d tokens)", tot, tokenLimit)
 				}
 			}
 		}

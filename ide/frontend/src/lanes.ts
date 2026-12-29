@@ -8,6 +8,7 @@ import { openSidebarView, updateStatusBar } from "./shell";
 import { TEAM_CONFIG_TAB_KEY, api, askConfirm, nextLaneSeq, setStatus, state, toast, toastError } from "./state";
 import { buildDraftFromProject, updateMissionBoardIfOpen } from "./teamconfig";
 import { disposeLanePTY } from "./terminal";
+import { setHtmlIfChanged } from "./html-cache";
 
 export function buildAgentRuntimes(teamName: string): AgentRuntime[] {
   const teams = state.project?.teamConfig?.teams || [];
@@ -390,8 +391,9 @@ export function commitRenameLane(laneId: string, rawValue: string) {
 export function renderLaneBarOnly() {
   const bar = document.getElementById("lane-bar");
   const lane = activeLane();
-  if (bar) {
-    bar.innerHTML = state.lanes.map((l) => {
+  // Sem mudança no HTML (caso comum durante o streaming) a barra fica intacta:
+  // o input de renomear mantém foco/valor e os cliques não se perdem.
+  const barHtml = !bar ? "" : state.lanes.map((l) => {
       const display = laneDisplayName(l);
       const isEditing = editingLaneId === l.id;
       return `
@@ -413,7 +415,15 @@ export function renderLaneBarOnly() {
       </div>
     `;
     }).join("");
-
+  // Renomeação em andamento: trocar o DOM dispararia o blur do input no meio da
+  // escrita (gravando um nome pela metade e lançando NotFoundError no Chromium).
+  // A barra é redesenhada quando a edição termina.
+  const renameInput = bar?.querySelector<HTMLInputElement>("#lane-rename-input");
+  const isRenaming = Boolean(
+    renameInput && document.activeElement === renameInput &&
+    renameInput.closest<HTMLElement>("[data-lane]")?.dataset.lane === editingLaneId,
+  );
+  if (bar && !isRenaming && setHtmlIfChanged(bar, barHtml)) {
     if (editingLaneId) {
       const activeEditId = editingLaneId;
       const input = document.getElementById("lane-rename-input") as HTMLInputElement | null;
@@ -505,7 +515,7 @@ export function renderPipelineBar() {
     { id: "qa", name: "qa" },
     { id: "closing", name: "fecho" },
   ];
-  bar.innerHTML = steps
+  const html = steps
     .map((s, idx) => {
       const isAct = lane?.running && lane.stage === s.id;
       const isDone = lane?.doneStages?.includes(s.id) && !isAct;
@@ -514,4 +524,5 @@ export function renderPipelineBar() {
       return `${idx > 0 ? `<span class="pipe-sep" aria-hidden="true">›</span>` : ""}<span class="pipe-step ${cls}">${iconHtml}<span>${s.name}</span></span>`;
     })
     .join("");
+  setHtmlIfChanged(bar, html);
 }

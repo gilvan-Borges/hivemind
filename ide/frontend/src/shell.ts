@@ -18,7 +18,8 @@ import { loadSettings, toggleCompanionEnabled } from "./companion/settings";
 import { IDE_SETTINGS_TAB_KEY, api, askConfirm, hasAnyProjectDirtyTabs, hasDirtyTabs, loadFromProjectContext, normalizePathKey, saveActiveToProjectContext, setStatus, state, syncGlobalBusyUi, toastError, triggerEnterMotion } from "./state";
 import { openMissionControlTab, openTeamConfigTab, openTeamMemoryFile } from "./teamconfig";
 import { countProblems, refreshLSPStatus } from "./lsp";
-import { openProblemsPanel, renderTerminalDrawer, runTerminalCommand, toggleTerminal } from "./terminal";
+import { disposeLanePTY, disposeWorkspaceTerminal, openProblemsPanel, renderTerminalDrawer, runTerminalCommand, toggleTerminal } from "./terminal";
+import { forgetProjectTabStates } from "./cm-editor";
 
 export function switchProjectTab(projectId: string) {
   if (projectId === state.activeProjectId) return;
@@ -79,6 +80,14 @@ export function closeProjectTab(projectId: string) {
         renderTerminalDrawer();
         renderRightPane();
       }
+    }
+    // Libera o que só existia para esta aba: estados do CodeMirror (undo/scroll)
+    // e os xterm (scrollback + DOM) do workspace e das lanes.
+    forgetProjectTabStates(projectId);
+    for (const l of target.lanes) disposeLanePTY(l.id);
+    const closedRootKey = normalizePathKey(target.project.root);
+    if (!state.projectTabs.some((p) => normalizePathKey(p.project.root) === closedRootKey)) {
+      disposeWorkspaceTerminal(target.project.root);
     }
     renderProjectTabsBar();
     setStatus(`Aba do projeto "${target.project.name}" fechada.`);
