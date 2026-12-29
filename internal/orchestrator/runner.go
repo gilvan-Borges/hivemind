@@ -151,26 +151,30 @@ type Runner struct {
 	turnCostMicroUSD  int64
 	agentCosts        map[string]*AgentCost
 	roleCosts         map[string]*RoleCost
-	qaLastStatus      string
-	qaLastDiffHash    string
-	qaHasLastStatus   bool
-	qaStallCount      int
-	qaStallFired      bool
-	qaLoopIter        int
-	handoffMu         sync.Mutex
-	handoffTo         string
-	handoffHash       string
-	handoffEdges      []handoffEdge
-	hasImages         bool
-	jevRepo           string
-	devBudgets        map[string]*devTurnBudget
-	scoutMu           sync.Mutex
-	scoutSlotsCh      chan struct{}
-	scoutSpawns       map[string]int
-	resolvedChoiceMu  sync.Mutex
-	lastWorkingRoute  team.Agent
-	routedModels      map[string][2]string
-	routedDiscount    map[string]int
+	// lastStageAuthor/lastStage: último evento "stage" emitido por emitEvent.
+	// Só o laço de eventos da execução lê e escreve.
+	lastStageAuthor  string
+	lastStage        string
+	qaLastStatus     string
+	qaLastDiffHash   string
+	qaHasLastStatus  bool
+	qaStallCount     int
+	qaStallFired     bool
+	qaLoopIter       int
+	handoffMu        sync.Mutex
+	handoffTo        string
+	handoffHash      string
+	handoffEdges     []handoffEdge
+	hasImages        bool
+	jevRepo          string
+	devBudgets       map[string]*devTurnBudget
+	scoutMu          sync.Mutex
+	scoutSlotsCh     chan struct{}
+	scoutSpawns      map[string]int
+	resolvedChoiceMu sync.Mutex
+	lastWorkingRoute team.Agent
+	routedModels     map[string][2]string
+	routedDiscount   map[string]int
 }
 
 type ioWriter = interface {
@@ -555,6 +559,8 @@ func (r *Runner) resetTurnState(key, objective string, atts []Attachment, ctx co
 	r.scoutSpawns = nil
 	r.scoutMu.Unlock()
 	r.resetTurnCosts()
+	r.lastStageAuthor = ""
+	r.lastStage = ""
 	r.qaLastStatus = ""
 	r.qaHasLastStatus = false
 	r.qaStallCount = 0
@@ -617,9 +623,9 @@ func (r *Runner) handlePostTriageReturn(ctx context.Context, key, runMode string
 				Kind:         "finish",
 				Stage:        "chief",
 				Text:         fmt.Sprintf("Plano pronto na sessão %s — revise e aprove para iniciar o Squad.", result.SessionID),
-				InputTokens:  int32(r.turnInputTokens),
-				OutputTokens: int32(r.turnOutputTokens),
-				Tokens:       int32(r.turnTotalTokens),
+				InputTokens:  int32(result.InputTokens),
+				OutputTokens: int32(result.OutputTokens),
+				Tokens:       int32(result.TotalTokens),
 				CostMicroUSD: result.CostMicroUSD,
 			})
 		}
@@ -642,9 +648,9 @@ func (r *Runner) handlePostTriageReturn(ctx context.Context, key, runMode string
 				Kind:         "finish",
 				Stage:        "chief",
 				Text:         fmt.Sprintf("Fase SDD concluída na sessão %s — aguardando aprovação do gate para avançar.", result.SessionID),
-				InputTokens:  int32(r.turnInputTokens),
-				OutputTokens: int32(r.turnOutputTokens),
-				Tokens:       int32(r.turnTotalTokens),
+				InputTokens:  int32(result.InputTokens),
+				OutputTokens: int32(result.OutputTokens),
+				Tokens:       int32(result.TotalTokens),
 				CostMicroUSD: result.CostMicroUSD,
 			})
 		}
@@ -660,9 +666,9 @@ func (r *Runner) handlePostTriageReturn(ctx context.Context, key, runMode string
 				Kind:         "finish",
 				Stage:        "chief",
 				Text:         fmt.Sprintf("Sessão %s concluída.", result.SessionID),
-				InputTokens:  int32(r.turnInputTokens),
-				OutputTokens: int32(r.turnOutputTokens),
-				Tokens:       int32(r.turnTotalTokens),
+				InputTokens:  int32(result.InputTokens),
+				OutputTokens: int32(result.OutputTokens),
+				Tokens:       int32(result.TotalTokens),
 				CostMicroUSD: result.CostMicroUSD,
 			})
 		}

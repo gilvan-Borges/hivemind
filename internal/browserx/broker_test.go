@@ -193,6 +193,50 @@ func TestStopCancelsInflight(t *testing.T) {
 	}
 }
 
+// A queda da extensão não pode ser relatada como se o usuário tivesse parado.
+func TestDisconnectIsNotReportedAsStop(t *testing.T) {
+	cfg := testConfig(t)
+	b := startBroker(t, cfg)
+	conn := dialExt(t, b, cfg.Token)
+	go func() {
+		_, _, _ = conn.Read(context.Background())
+		_, _, _ = conn.Read(context.Background())
+		_ = conn.CloseNow()
+	}()
+	_, err := b.Call(context.Background(), "wait", map[string]any{"ms": 1000})
+	if err == nil || !strings.Contains(err.Error(), "desconectou") {
+		t.Fatalf("esperava desconexão, veio %v", err)
+	}
+}
+
+// Quando a extensão reconecta, o fim da conexão antiga não derruba a chamada
+// que já corre na nova; e quem recebeu o hello já pode ser chamado.
+func TestReconnectKeepsNewCalls(t *testing.T) {
+	cfg := testConfig(t)
+	b := startBroker(t, cfg)
+	old := dialExt(t, b, cfg.Token)
+	go func() { _, _, _ = old.Read(context.Background()) }()
+	conn := dialExt(t, b, cfg.Token)
+	go func() {
+		for {
+			_, data, err := conn.Read(context.Background())
+			if err != nil {
+				return
+			}
+			var m Message
+			if json.Unmarshal(data, &m) != nil || m.Type != "call" {
+				continue
+			}
+			time.Sleep(100 * time.Millisecond) // a conexão antiga termina aqui
+			_ = writeRaw(context.Background(), conn, Message{Type: "result", ID: m.ID, OK: true, Text: "pronto"})
+		}
+	}()
+	res, err := b.Call(context.Background(), "tabs_list", nil)
+	if err != nil || res.Text != "pronto" {
+		t.Fatalf("resultado = %q, erro = %v", res.Text, err)
+	}
+}
+
 func TestNativeHostRelays(t *testing.T) {
 	cfg := testConfig(t)
 	b := startBroker(t, cfg)

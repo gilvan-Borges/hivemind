@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -39,14 +40,15 @@ func probePlatform() ProbeResult {
 			Reason:    err.Error(),
 		}
 	}
-	// Quick user-namespace capability check with --version or true is cheaper on real run;
-	// verify bwrap runs a trivial true inside userns/unshare if needed.
-	cmd := exec.Command(bwrapPath, "--ro-bind", "/", "/", "--unshare-net", "--die-with-parent", "--", "/bin/true")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = err.Error()
-		}
+	// Verifica se o bwrap consegue criar os namespaces rodando um /bin/true.
+	// Primeiro com namespace de PID (ver unsharePID); se o host não permitir,
+	// tenta a forma antiga, sem ele, para não perder a sandbox nesses hosts.
+	if _, err := probeBwrap(bwrapPath, true); err == nil {
+		unsharePID.Store(true)
+		return ProbeResult{Available: true, OS: "linux", Mechanism: mechanismLinux}
+	}
+	unsharePID.Store(false)
+	if msg, err := probeBwrap(bwrapPath, false); err != nil {
 		return ProbeResult{
 			Available: false,
 			OS:        "linux",
@@ -59,6 +61,36 @@ func probePlatform() ProbeResult {
 		OS:        "linux",
 		Mechanism: mechanismLinux,
 	}
+}
+
+// unsharePID registra se o último probe conseguiu usar --unshare-pid. Com
+// namespace de PID próprio, o kernel mata todos os processos da sandbox quando
+// o init dela morre; sem ele, netos sobrevivem ao timeout e seguram os pipes.
+var unsharePID atomic.Bool
+
+// probeBwrap roda /bin/true dentro do bwrap e devolve a mensagem de erro dele.
+func probeBwrap(bwrapPath string, pidNamespace bool) (string, error) {
+	args := []string{"--ro-bind", "/", "/", "--unshare-net", "--die-with-parent"}
+	if pidNamespace {
+		// Com namespace de PID o bwrap monta um procfs novo (sem ele, só
+		// reaproveita o do host). Contêineres com /proc mascarado recusam essa
+		// montagem, então ela precisa entrar no probe.
+		args = append(args, "--unshare-pid", "--proc", "/proc")
+	}
+	args = append(args, "--", "/bin/true")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bwrapPath, args...)
+	cmd.WaitDelay = waitDelay
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return "", nil
+	}
+	msg := strings.TrimSpace(string(out))
+	if msg == "" {
+		msg = err.Error()
+	}
+	return msg, err
 }
 
 func runPlatform(ctx context.Context, opts Options) (Result, error) {
@@ -97,6 +129,11 @@ func runPlatform(ctx context.Context, opts Options) (Result, error) {
 	}
 	if !opts.AllowNetwork {
 		args = append(args, "--unshare-net")
+	}
+	if unsharePID.Load() {
+		// --die-with-parent mata o init da sandbox quando o bwrap morre, e o
+		// kernel então mata o namespace de PID inteiro (netos inclusive).
+		args = append(args, "--unshare-pid")
 	}
 	if home, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(home) != "" {
 		for _, sub := range credentialDirs {
@@ -138,6 +175,9 @@ func runPlatform(ctx context.Context, opts Options) (Result, error) {
 	cmd.Dir = opts.WorkDir
 	cmd.Env = sanitizedEnv(opts.ExtraEnv)
 	cmd.ExtraFiles = []*os.File{seccompR}
+	// Sem WaitDelay, Run só retorna quando o último processo com stdout/stderr
+	// herdados sair, mesmo depois do timeout ter matado o bwrap.
+	cmd.WaitDelay = waitDelay
 
 	var stdout, stderr cappedBuffer
 	stdout.max = opts.MaxOutputBytes
@@ -192,14 +232,14 @@ func buildSeccompBPF(allowNetwork bool) ([]byte, error) {
 	}
 
 	const (
-		bpfLDWABS   = 0x20
-		bpfJMPJEQK  = 0x15
-		bpfRET      = 0x06
-		seccompKill = 0x00000000
-		seccompErr  = 0x00050001 // SECCOMP_RET_ERRNO | EPERM
+		bpfLDWABS    = 0x20
+		bpfJMPJEQK   = 0x15
+		bpfRET       = 0x06
+		seccompKill  = 0x00000000
+		seccompErr   = 0x00050001 // SECCOMP_RET_ERRNO | EPERM
 		seccompAllow = 0x7fff0000
-		offArch     = 4
-		offNR       = 0
+		offArch      = 4
+		offNR        = 0
 	)
 
 	type sockFilter struct {

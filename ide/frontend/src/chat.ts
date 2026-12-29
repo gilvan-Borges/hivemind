@@ -1,9 +1,12 @@
 import { icons } from "./icons";
-import { autoResizeTextarea, groupConversationItems, sanitizeAssistantText, summarizeActivityGroup } from "./chat-timeline";
+import { autoResizeTextarea, groupConversationItems, sanitizedMessageText, summarizeActivityGroup } from "./chat-timeline";
 import { renderMarkdownLite, renderMarkdownStreamed } from "./markdown";
+import { AsyncLruCache } from "./media-cache";
+import { setHtmlIfChanged } from "./html-cache";
+import { createRequestSequencer } from "./request-seq";
 import { formatPlanAnnotationsFeedback, splitPlanBlocks, type PlanAnnotation } from "./plan-annotator";
 import type { ChatMessage, PermissionMode, RunMode, TeamLane } from "./types";
-import { chipForAgent, cursorToolPhrase, escapeHtml, exactTokens, formatMicroUsd, formatTokens, modelChipHtml, permissionModeLabel, roleHeading, roleLabelPt, runModeLabel, safeImageSrc, splitAssistantBlocks } from "./utils";
+import { MAX_DRAFT_IMAGES, chipForAgent, cursorToolPhrase, escapeHtml, exactTokens, formatMicroUsd, formatTokens, imageSlotsAvailable, modelChipHtml, permissionModeLabel, roleHeading, roleLabelPt, runModeLabel, safeImageSrc, splitAssistantBlocks } from "./utils";
 import { refreshSessions } from "./boot";
 import { bindDesignModeEvents, formatDesignModeContext, loadDesignModePages, renderDesignModeChipHtml, renderDesignModePopoverHtml } from "./design-mode";
 import { openDiffInEditor, openFileInEditor, promptDiscardChanges, reloadCleanOpenTabs } from "./editor";
@@ -20,11 +23,26 @@ import { openTeamMemoryFile, updateMissionBoardIfOpen } from "./teamconfig";
 export let chatFlushRaf = 0;
 
 export let mentionTimer = 0;
+const mentionSearchSeq = createRequestSequencer();
 
 const laneIdleWaiters = new Map<string, Array<() => void>>();
 const laneRedirecting = new Set<string>();
 const expandedActivityGroups = new Set<string>();
-const localMediaCache = new Map<string, string>();
+// Imagens locais do chat: Promise em cache por workspace|caminho (pendentes e
+// falhas incluídas) com limite LRU, para o streaming não reler o arquivo a cada frame.
+const localMediaCache = new AsyncLruCache<string>({
+  maxEntries: 32,
+  fallback: "",
+  isHit: (uri) => uri.length > 0,
+  negativeTtlMs: 30_000,
+});
+
+function loadLocalMedia(rawPath: string): Promise<string> | null {
+  const read = api()?.ReadLocalMedia;
+  if (!read) return null;
+  const ws = state.project?.root || "";
+  return localMediaCache.load(`${ws}|${rawPath}`, async () => (await read(ws, rawPath)) || "");
+}
 const planAnnotateMode = new Set<string>();
 const planAnnotations = new Map<string, PlanAnnotation[]>();
 const planActiveLineDraft = new Map<string, number>();
@@ -488,16 +506,25 @@ export function renderTokenBar() {
   const costTitle = [roleParts && `Por papel — ${roleParts}`, agentParts && `Por agente — ${agentParts}`]
     .filter(Boolean)
     .join("\n");
-  tokEl.innerHTML = sessCache > 0
-    ? `${icons.tokens} <span>${formatTokens(sessReal)} real · ${formatTokens(sessTok)} bruto</span>`
-    : `${icons.tokens} <span>${formatTokens(sessTok)} tok</span>`;
-  tokEl.title = [
+  const tokText = sessCache > 0
+    ? `${formatTokens(sessReal)} real · ${formatTokens(sessTok)} bruto`
+    : `${formatTokens(sessTok)} tok`;
+  // Roda a cada frame do streaming: com a estrutura ícone + <span> já montada
+  // (aqui ou em updateStatusBar), só o texto é trocado, e só quando muda.
+  const tokLabel = tokEl.childElementCount === 2 ? tokEl.lastElementChild : null;
+  if (tokLabel && tokLabel.tagName === "SPAN") {
+    if (tokLabel.textContent !== tokText) tokLabel.textContent = tokText;
+  } else {
+    tokEl.innerHTML = `${icons.tokens} <span>${tokText}</span>`;
+  }
+  const tokTitle = [
     `Turno: ${exactTokens(lane.turnTotalTokens)} bruto (Real: ${exactTokens(turnReal)} · Cache: ${exactTokens(turnCache)} · Evitados: ~${exactTokens(turnCache + turnSaved)})`,
     `Sessão ${lane.sessionId || "nova"}: ${exactTokens(sessTok)} bruto (Real: ${exactTokens(sessReal)} · Cache: ${exactTokens(sessCache)} · Compactação: ${exactTokens(sessSaved)} · Evitados: ~${exactTokens(avoidedSess)})`,
     turnCost > 0 || sessCost > 0 ? `USD turno ${formatMicroUsd(turnCost)} · sessão ${formatMicroUsd(sessCost)}` : "",
     costTitle,
     "Clique para abrir Sessões",
   ].filter(Boolean).join("\n");
+  if (tokEl.title !== tokTitle) tokEl.title = tokTitle;
 }
 
 export function renderComposerImages() {
@@ -536,14 +563,20 @@ export function renderComposerImages() {
   });
 }
 
+// Leituras de imagem ainda em voo (FileReader é assíncrono): contam para o
+// limite, senão vários drops seguidos passam todos pela checagem de 8 anexos.
+let pendingImageReads = 0;
+
 export function attachImageFiles(files: FileList | File[]) {
   const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
   if (list.length === 0) return;
-  for (const file of list) {
-    if (state.draftImages.length >= 8) break;
+  const accepted = list.slice(0, imageSlotsAvailable(state.draftImages.length, pendingImageReads, MAX_DRAFT_IMAGES));
+  for (const file of accepted) {
+    pendingImageReads++;
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === "string") {
+      // Revalida no término: o rascunho pode ter enchido enquanto o arquivo era lido.
+      if (typeof reader.result === "string" && state.draftImages.length < MAX_DRAFT_IMAGES) {
         state.draftImages.push({
           id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: file.name || "print.png",
@@ -552,6 +585,9 @@ export function attachImageFiles(files: FileList | File[]) {
         });
         renderComposerImages();
       }
+    };
+    reader.onloadend = () => {
+      pendingImageReads = Math.max(0, pendingImageReads - 1);
     };
     reader.readAsDataURL(file);
   }
@@ -1238,7 +1274,7 @@ export function updateMessageElement(el: HTMLElement, m: ChatMessage) {
   const laneNow = activeLane();
   const streamOpen = Boolean(laneNow?.running && laneNow.messages[laneNow.messages.length - 1]?.id === m.id);
   const bodyHtml = m.kind === "chief"
-    ? renderAssistantBody(sanitizeAssistantText(m.text), streamOpen, m.id)
+    ? renderAssistantBody(sanitizedMessageText(m), streamOpen, m.id)
     : m.kind === "system"
       ? renderMarkdownLite(m.text)
       : escapeHtml(m.text);
@@ -1287,20 +1323,15 @@ export function updateMessageElement(el: HTMLElement, m: ChatMessage) {
       const img = fig.querySelector<HTMLElement>("[data-preview-img]");
       if (img) bindPreviewImg(img);
     };
-    const cached = localMediaCache.get(rawPath);
+    const cached = localMediaCache.peek(`${state.project?.root || ""}|${rawPath}`);
     if (cached) {
       renderImg(cached);
       return;
     }
-    const ws = state.project?.root || "";
-    api()?.ReadLocalMedia?.(ws, rawPath)
-      .then((uri) => {
-        if (uri) localMediaCache.set(rawPath, uri);
-        renderImg(uri);
-      })
-      .catch(() => {
-        fig.innerHTML = `<div class="md-img-err">Imagem indisponível: ${escapeHtml(rawPath)}</div>`;
-      });
+    void loadLocalMedia(rawPath)?.then((uri) => {
+      // A figura pode ter sido trocada por um re-render enquanto a leitura corria.
+      if (fig.isConnected) renderImg(uri);
+    });
   });
 
   el.querySelectorAll<HTMLElement>("[data-open-img]").forEach((btn) => {
@@ -1308,11 +1339,7 @@ export function updateMessageElement(el: HTMLElement, m: ChatMessage) {
       const rawPath = btn.dataset.openImg || "";
       if (!rawPath) return;
       try {
-        let uri = localMediaCache.get(rawPath) || "";
-        if (!uri) {
-          uri = (await api()?.ReadLocalMedia?.(state.project?.root || "", rawPath)) || "";
-          if (uri) localMediaCache.set(rawPath, uri);
-        }
+        const uri = (await loadLocalMedia(rawPath)) || "";
         const safe = safeImageSrc(uri);
         if (!safe) {
           toastError("abrir a imagem", "formato ou caminho inválido");
@@ -1487,8 +1514,8 @@ export function flushChatUpdates() {
     }
   }
   renderTokenBar();
+  // syncComposerButtons já atualiza o dock de aprovações.
   syncComposerButtons();
-  renderChatApprovalDock();
   scrollChatIfAuto();
 }
 
@@ -1504,17 +1531,20 @@ export function syncComposerButtons() {
   }
   if (sendBtn) {
     sendBtn.disabled = false;
-    sendBtn.innerHTML = running
+    // Roda a cada frame do streaming: só troca o conteúdo quando o estado muda.
+    setHtmlIfChanged(sendBtn, running
       ? `${icons.send}<span>Orientar ao Vivo</span>`
-      : `${icons.send}<span>Enviar</span>`;
-    sendBtn.title = running
+      : `${icons.send}<span>Enviar</span>`);
+    const sendTitle = running
       ? "Envia direcionamento em tempo real para a Mesa Redonda (Chefe, Dev e QA) sem interromper a execução"
       : "Enviar tarefa para a equipe (Enter)";
+    if (sendBtn.title !== sendTitle) sendBtn.title = sendTitle;
   }
   if (chatInput) {
-    chatInput.placeholder = running
+    const placeholder = running
       ? "Mesa Redonda ao vivo… digite para orientar o Dev/Chefe em tempo real (ex.: 'mexa no arquivo X'), ou clique em Parar"
       : "Descreva a tarefa para a equipe… (Ctrl+V cola print, Ctrl+L envia seleção, @arquivo, /ajuda)";
+    if (chatInput.placeholder !== placeholder) chatInput.placeholder = placeholder;
   }
   renderChatApprovalDock();
 }
@@ -1529,7 +1559,7 @@ export function renderChatApprovalDock() {
 
   if (pendingApprovals.length === 0 && pendingPlans.length === 0) {
     dock.hidden = true;
-    dock.innerHTML = "";
+    setHtmlIfChanged(dock, "");
     return;
   }
 
@@ -1579,8 +1609,12 @@ export function renderChatApprovalDock() {
     `);
   }
 
-  dock.innerHTML = parts.join("");
   dock.hidden = false;
+  // Mesmo conteúdo da última escrita (comum a cada frame do streaming): mantém
+  // os botões existentes, senão um clique em "Autorizar" podia cair entre a
+  // troca do botão e o mouseup e se perder. A lane entra na assinatura porque
+  // os handlers abaixo a capturam.
+  if (!setHtmlIfChanged(dock, parts.join(""), lane.id)) return;
 
   const syncInlineCard = (msgId: string) => {
     const msg = lane.messages.find((x) => x.id === msgId);
@@ -1680,6 +1714,8 @@ export function renderMentionPopup() {
     });
   });
 }
+
+const dropBoundPanes = new WeakSet<HTMLElement>();
 
 export function bindRightStaticEvents() {
   document.getElementById("btn-chat-actions")?.addEventListener("click", (e) => {
@@ -1834,11 +1870,15 @@ export function bindRightStaticEvents() {
     autoResizeTextarea(chatInput);
     const m = state.draftObjective.match(/@([^\s@]*)$/);
     if (mentionTimer) window.clearTimeout(mentionTimer);
+    // Qualquer digitação torna obsoleta a busca de @menção que ainda está em voo.
+    mentionSearchSeq.invalidate();
     if (m && state.project) {
       const q = m[1];
       const root = state.project.root;
       mentionTimer = window.setTimeout(async () => {
+        const token = mentionSearchSeq.next();
         const res = await api()?.SearchFiles(root, q);
+        if (!mentionSearchSeq.isCurrent(token) || state.project?.root !== root) return;
         state.mentionResults = res || [];
         renderMentionPopup();
       }, 80);
@@ -1878,21 +1918,27 @@ export function bindRightStaticEvents() {
     }
   });
 
+  // O <aside id="right-pane"> é persistente (criado uma vez no mountShell) e
+  // esta função roda a cada renderRightPane: os listeners de drag&drop entram
+  // uma única vez por elemento, senão um drop anexaria a imagem N vezes.
   const rightPane = document.getElementById("right-pane");
-  rightPane?.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    rightPane.classList.add("drag-over");
-  });
-  rightPane?.addEventListener("dragleave", () => {
-    rightPane.classList.remove("drag-over");
-  });
-  rightPane?.addEventListener("drop", (e) => {
-    e.preventDefault();
-    rightPane.classList.remove("drag-over");
-    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-      attachImageFiles(e.dataTransfer.files);
-    }
-  });
+  if (rightPane && !dropBoundPanes.has(rightPane)) {
+    dropBoundPanes.add(rightPane);
+    rightPane.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      rightPane.classList.add("drag-over");
+    });
+    rightPane.addEventListener("dragleave", () => {
+      rightPane.classList.remove("drag-over");
+    });
+    rightPane.addEventListener("drop", (e) => {
+      e.preventDefault();
+      rightPane.classList.remove("drag-over");
+      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+        attachImageFiles(e.dataTransfer.files);
+      }
+    });
+  }
 
   const jiraInput = document.getElementById("jira-key-input") as HTMLInputElement | null;
   jiraInput?.addEventListener("input", () => {

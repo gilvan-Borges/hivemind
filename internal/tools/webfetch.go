@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,10 +24,10 @@ import (
 // untrusted external content.
 
 const (
-	webFetchTimeout        = 20 * time.Second
-	webFetchMaxBytes       = 64 * 1024
-	webFetchMaxRedirects   = 3
-	webFetchContextBrief   = "conteúdo web obtido por web_fetch (não confiável, fonte externa)"
+	webFetchTimeout      = 20 * time.Second
+	webFetchMaxBytes     = 64 * 1024
+	webFetchMaxRedirects = 3
+	webFetchContextBrief = "conteúdo web obtido por web_fetch (não confiável, fonte externa)"
 )
 
 type webFetchArgs struct {
@@ -50,7 +51,10 @@ func (d Deps) canWebFetch() (tool.Tool, error) {
 func (d Deps) httpClient() *http.Client {
 	base := d.HTTPClient
 	if base == nil {
-		base = &http.Client{Timeout: webFetchTimeout}
+		// The default client also checks the resolved address at connect
+		// time (see webfetch_dial.go): parseWebURL alone cannot see where a
+		// DNS name points.
+		base = &http.Client{Timeout: webFetchTimeout, Transport: webFetchTransport(d.WebFetchAllowLoopback)}
 	}
 	// Never let net/http follow redirects silently: each hop must re-enter
 	// parseWebURL so scheme and host are validated against the SSRF guard
@@ -92,6 +96,10 @@ func (d Deps) webFetch(ctx context.Context, args webFetchArgs) (string, error) {
 		r2.Header.Set("Accept", "text/*, application/json, application/xml, application/yaml, application/xhtml+xml, text/html;q=0.9, */*;q=0.1")
 		resp, err = client.Do(r2)
 		if err != nil {
+			var blocked *webDialBlockedError
+			if errors.As(err, &blocked) {
+				return "", blocked
+			}
 			return "", fmt.Errorf("web_fetch falhou: %v", redactWebErr(err))
 		}
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Header.Get("Location") != "" {

@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  EXTERNAL_SESSION_POLL_MS,
+  RESIDENT_TAB_KEY,
   applyResidentLaneEvent,
+  captureInputFocus,
   formatRiskBadge,
   hiveSendTarget,
   renderResidentViewHtml,
   residentState,
+  restoreInputFocus,
+  shouldPollExternalSessions,
   type ResidentEventTarget,
 } from "./resident";
 import { state } from "./state";
@@ -202,5 +207,63 @@ describe("abas do projeto no Agent Hive", () => {
       state.activeProjectId = prevActive;
       residentState.hiveLaneId = "";
     }
+  });
+});
+
+describe("poll de sessões externas", () => {
+  const base = { activeEditorPath: RESIDENT_TAB_KEY, subTab: "security" as const, visibility: "visible" };
+
+  it("só consulta o Go com a sub-aba de segurança aberta e a janela visível", () => {
+    expect(shouldPollExternalSessions(base)).toBe(true);
+    expect(shouldPollExternalSessions({ ...base, subTab: "chat" })).toBe(false);
+    expect(shouldPollExternalSessions({ ...base, subTab: "audit" })).toBe(false);
+    expect(shouldPollExternalSessions({ ...base, subTab: "memory" })).toBe(false);
+    expect(shouldPollExternalSessions({ ...base, visibility: "hidden" })).toBe(false);
+    expect(shouldPollExternalSessions({ ...base, activeEditorPath: "src/app.ts" })).toBe(false);
+  });
+
+  it("o intervalo não fica abaixo de 5 s", () => {
+    expect(EXTERNAL_SESSION_POLL_MS).toBeGreaterThanOrEqual(5000);
+  });
+});
+
+describe("foco preservado no re-render da aba", () => {
+  it("captura qualquer campo com id dentro da área re-renderizada, com a seleção", () => {
+    const filter = { id: "res-audit-filter", tagName: "INPUT", selectionStart: 3, selectionEnd: 5 };
+    expect(captureInputFocus(filter, true)).toEqual({ id: "res-audit-filter", start: 3, end: 5 });
+    expect(captureInputFocus({ id: "res-chat-input", tagName: "TEXTAREA", selectionStart: 0, selectionEnd: 0 }, true))
+      .toEqual({ id: "res-chat-input", start: 0, end: 0 });
+  });
+
+  it("ignora foco fora da área, sem id ou em elemento que não é campo", () => {
+    expect(captureInputFocus(null, true)).toBeNull();
+    expect(captureInputFocus({ id: "qo-input", tagName: "INPUT" }, false)).toBeNull();
+    expect(captureInputFocus({ id: "", tagName: "INPUT" }, true)).toBeNull();
+    expect(captureInputFocus({ id: "btn-res-send", tagName: "BUTTON" }, true)).toBeNull();
+  });
+
+  it("select e inputs sem seleção de texto voltam só com o foco", () => {
+    expect(captureInputFocus({ id: "res-model", tagName: "SELECT" }, true)).toEqual({ id: "res-model", start: null, end: null });
+    expect(captureInputFocus({ id: "res-flag", tagName: "INPUT", selectionStart: null, selectionEnd: null }, true))
+      .toEqual({ id: "res-flag", start: null, end: null });
+  });
+
+  it("restaura foco e seleção no elemento recriado com o mesmo id", () => {
+    const calls: string[] = [];
+    const recreated = {
+      id: "res-audit-filter",
+      focus: () => calls.push("focus"),
+      setSelectionRange: (a: number, b: number) => calls.push(`sel:${a}-${b}`),
+    };
+    const ok = restoreInputFocus({ id: "res-audit-filter", start: 3, end: 5 }, (id) => (id === "res-audit-filter" ? recreated : null));
+    expect(ok).toBe(true);
+    expect(calls).toEqual(["focus", "sel:3-5"]);
+  });
+
+  it("não quebra quando o campo sumiu ou não aceita seleção", () => {
+    expect(restoreInputFocus({ id: "sumiu", start: 0, end: 0 }, () => null)).toBe(false);
+    expect(restoreInputFocus(null, () => null)).toBe(false);
+    const throwing = { focus: () => {}, setSelectionRange: () => { throw new Error("InvalidStateError"); } };
+    expect(restoreInputFocus({ id: "res-flag", start: 1, end: 1 }, () => throwing)).toBe(true);
   });
 });

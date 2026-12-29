@@ -13,6 +13,10 @@ import (
 	"github.com/gilvan-Borges/HiveMind/relaywire"
 )
 
+// maxHelloFrame limita o que se lê de um socket ainda não autenticado. Um hello
+// real tem algumas centenas de bytes (id do device + chave pública).
+const maxHelloFrame = 64 << 10
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	token, sub := tokenFromRequest(r)
 	if token == "" {
@@ -48,7 +52,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ws.SetReadLimit(s.maxFrame)
+	// O teto cheio só vale depois que o token e o hello forem aceitos: antes,
+	// qualquer socket anônimo fazia o relay guardar um hello de 12 MiB.
+	ws.SetReadLimit(min(s.maxFrame, maxHelloFrame))
 	defer func() { _ = ws.Close(websocket.StatusNormalClosure, "") }()
 
 	ctx := r.Context()
@@ -113,6 +119,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	ws.SetReadLimit(s.maxFrame)
 	conn = newConn(ws, role, accountID, deviceID, sessionID)
 	if err := s.hub.Attach(conn); err != nil {
 		var he *httpError
@@ -170,6 +177,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		_, data, err := ws.Read(rctx)
 		cancel()
 		if err != nil {
+			return
+		}
+		// Sessão revogada ou substituída: o socket ainda pode estar no
+		// handshake de fechamento, mas nada mais dele é roteado.
+		if conn.isClosed() {
 			return
 		}
 		s.onFrame(conn, data)

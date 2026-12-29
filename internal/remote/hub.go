@@ -100,6 +100,10 @@ type ProjectSummary struct {
 const (
 	maxRecentEvents     = 60
 	maxApprovalsPerLane = 16
+	// maxLaneWks limita o mapa laneID -> workspace. As entradas sobrevivem à
+	// remoção da lane de propósito (um evento tardio ainda precisa saber de
+	// que workspace é), então o mapa só é enxugado quando passa deste teto.
+	maxLaneWks = 512
 )
 
 type laneState struct {
@@ -158,12 +162,29 @@ func (h *Hub) stateForLocked(workspace, laneID string) *laneState {
 	return st
 }
 
+// setLaneWorkspaceLocked grava a atribuição laneID -> workspace. Quando o mapa
+// passa do teto, descarta as atribuições de lanes que já não têm estado no
+// hub (limpas ou podadas); antes essas entradas ficavam para sempre.
+func (h *Hub) setLaneWorkspaceLocked(laneID, workspace string) {
+	if _, known := h.laneWks[laneID]; !known && len(h.laneWks) >= maxLaneWks {
+		for id, ws := range h.laneWks {
+			if id == "lane-autoreview" {
+				continue // mantida por HandleAutoReviewStatus, sem RegisterRun
+			}
+			if _, live := h.lanes[keyFor(ws, id)]; !live {
+				delete(h.laneWks, id)
+			}
+		}
+	}
+	h.laneWks[laneID] = workspace
+}
+
 // RegisterRun records a run about to start (called for both IDE- and
 // mobile-initiated turns) so the Hub can attribute subsequent LaneEvents to
 // the right workspace.
 func (h *Hub) RegisterRun(laneID, workspace, teamName, objective, sessionID, runMode string) {
 	h.mu.Lock()
-	h.laneWks[laneID] = workspace
+	h.setLaneWorkspaceLocked(laneID, workspace)
 	st := h.stateForLocked(workspace, laneID)
 	s := &st.snapshot
 	s.TeamName = teamName
@@ -235,6 +256,9 @@ func (h *Hub) HandleLaneEvent(ev LaneEvent) {
 	if sid := strings.TrimSpace(e.SessionID); sid != "" {
 		s.SessionID = sid
 	}
+	// As aprovações só mudam em três tipos de evento; nos demais a lista
+	// guardada já está igual ao mapa e não precisa ser refeita e reordenada.
+	approvalsChanged := false
 	switch e.Kind {
 	case "session":
 		if id := strings.TrimSpace(e.Text); id != "" {
@@ -265,15 +289,18 @@ func (h *Hub) HandleLaneEvent(ev LaneEvent) {
 				RiskTier:   e.Gate,
 				CreatedAt:  time.Now().UTC(),
 			}
+			approvalsChanged = true
 		}
 	case "finish":
 		s.Running = false
 		s.Stage = "done"
 		st.approvals = make(map[string]ApprovalInfo)
+		approvalsChanged = true
 	case "error":
 		s.Running = false
 		s.LastError = e.Text
 		st.approvals = make(map[string]ApprovalInfo)
+		approvalsChanged = true
 	}
 	if e.Kind != "usage" && e.Kind != "session" {
 		item := LaneEventItem{
@@ -300,11 +327,20 @@ func (h *Hub) HandleLaneEvent(ev LaneEvent) {
 			s.RecentEvents = s.RecentEvents[len(s.RecentEvents)-maxRecentEvents:]
 		}
 	}
-	s.PendingApprovals = approvalsSlice(st.approvals)
+	if approvalsChanged || s.PendingApprovals == nil {
+		s.PendingApprovals = approvalsSlice(st.approvals)
+	}
 	sessionID := s.SessionID
-	raw, _ := json.Marshal(ev)
+	listening := len(h.subscribers) > 0
 	h.mu.Unlock()
 
+	// O estado acima é sempre atualizado (um telefone que conectar depois lê o
+	// mesmo snapshot). Serializar e difundir só faz sentido com assinante: sem
+	// nenhum, cada delta de texto pagava um json.Marshal à toa — e sob o lock.
+	if !listening {
+		return
+	}
+	raw, _ := json.Marshal(ev)
 	h.broadcast(StreamEvent{Type: "lane_event", Data: raw})
 	if e.Kind == "tool_call" || strings.HasPrefix(e.Kind, "loop_") {
 		phase, target := activityPhase(e.ToolName, e.Detail)
@@ -339,7 +375,7 @@ func (h *Hub) HandleLaneEvent(ev LaneEvent) {
 // configured) so mobile clients see the error even without any event.
 func (h *Hub) HandleRunError(laneID, workspace string, err error) {
 	h.mu.Lock()
-	h.laneWks[laneID] = workspace
+	h.setLaneWorkspaceLocked(laneID, workspace)
 	st := h.stateForLocked(workspace, laneID)
 	st.snapshot.Running = false
 	st.snapshot.LastError = err.Error()
