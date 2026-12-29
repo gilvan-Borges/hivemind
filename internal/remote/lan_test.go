@@ -187,7 +187,7 @@ func testServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(NewHub(), &fakeDeps{cancelResult: true, resolveOK: true}, cfg)
+	srv := NewServer(hubWithTestProjects(), &fakeDeps{cancelResult: true, resolveOK: true}, cfg)
 	srv.configPath = path
 	srv.secrets = secretx.NewMemoryVault()
 	srv.urls = []string{"http://127.0.0.1:47890"}
@@ -308,7 +308,7 @@ func TestSeqReplayDoesNotExecute(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := &fakeDeps{cancelResult: true, resolveOK: true}
-	srv := NewServer(NewHub(), deps, cfg)
+	srv := NewServer(hubWithTestProjects(), deps, cfg)
 	srv.configPath = path
 	srv.secrets = secretx.NewMemoryVault()
 	srv.urls = []string{"http://127.0.0.1:47890"}
