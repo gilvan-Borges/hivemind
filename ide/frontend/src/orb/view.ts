@@ -155,19 +155,25 @@ export function orbChatDomStrategy(
   return "full";
 }
 
+/**
+ * Assinatura de tudo o que o mascote recolhido mostra (humor, contador e
+ * configuração visual). Snapshots que não mudam a assinatura não precisam
+ * reconstruir o mascote.
+ */
+export function orbCollapsedRenderKey(
+  snap: Pick<OrbSnapshot, "mood" | "pendingCount" | "items">,
+  cfg: OrbAgentConfig,
+): string {
+  const mood = snap.mood || "idle";
+  const count = snap.pendingCount || snap.items?.length || 0;
+  return [mood, count, cfg.mascot, cfg.beeTheme, cfg.strikerPalette, cfg.strikerVisor ? 1 : 0].join("|");
+}
+
 function orbApi(): WailsOrbApp | undefined {
   return (window as Window & { go?: { main?: { OrbApp?: WailsOrbApp } } }).go?.main?.OrbApp;
 }
 
-export function isOrbRuntime(): boolean {
-  if (typeof window === "undefined") return false;
-  if (orbApi()) return true;
-  try {
-    return new URLSearchParams(window.location.search).get("orb") === "1";
-  } catch {
-    return false;
-  }
-}
+export { isOrbRuntime } from "./runtime";
 
 function loadAgentConfig(): OrbAgentConfig {
   const fallback: OrbAgentConfig = {
@@ -475,6 +481,8 @@ export function mountOrbWindow(): void {
   let residentLoaded = false;
   let draftInput = "";
   let dragCleanup: (() => void) | null = null;
+  // Assinatura do mascote recolhido atualmente no DOM ("" = painel expandido).
+  let renderedCollapsedKey = "";
   const orbExpandedGroups = new Set<string>();
 
   const bindOrbFoldToggles = (scope: ParentNode = document): void => {
@@ -587,6 +595,7 @@ export function mountOrbWindow(): void {
     const count = snap.pendingCount || snap.items.length || 0;
     const badge = count > 0 ? `<span class="orb-badge">${count > 9 ? "9+" : count}</span>` : "";
 
+    renderedCollapsedKey = expanded ? "" : orbCollapsedRenderKey(snap, cfg);
     if (!expanded) {
       host.innerHTML = `
         <div class="orb-collapsed" data-mood="${escapeHtml(mood)}" data-has-notice="${count > 0 ? "1" : "0"}" title="Agent Hive — clique para conversar · duplo clique para abrir IDE">
@@ -623,6 +632,9 @@ export function mountOrbWindow(): void {
         });
 
         const maybeBeginDrag = (ev: PointerEvent | MouseEvent) => {
+          // O arraste nativo pode engolir o pointerup: o primeiro movimento sem
+          // botão encerra o arraste (antes era o próximo re-render que limpava).
+          if (dragStarted && (ev.buttons & 1) === 0) endPointer();
           if (!pointerDown || dragStarted || (ev.buttons & 1) === 0) return;
           const clientDist = Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY);
           const screenDist = Math.hypot(ev.screenX - downScreenX, ev.screenY - downScreenY);
@@ -1013,7 +1025,12 @@ export function mountOrbWindow(): void {
     snap = next;
     if (next.resident?.state) residentLoaded = true;
     if (!expanded) {
-      render();
+      // Recolhido: o snapshot chega a cada evento do Agent Hive, mas o mascote
+      // só depende de humor/contador/config. Reconstruir sem mudança cancelava
+      // o timer de clique simples (220 ms), o arraste e reiniciava a animação.
+      if (renderedCollapsedKey === "" || orbCollapsedRenderKey(next, cfg) !== renderedCollapsedKey) {
+        render();
+      }
       if (next.mood === "success" && prevMood !== "success") {
         life?.celebrateNow();
       }

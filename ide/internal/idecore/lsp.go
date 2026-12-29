@@ -59,9 +59,16 @@ type LSPHover struct {
 
 // LSPManager manages lazy gopls LSP client sessions per Go module root.
 type LSPManager struct {
-	mu            sync.Mutex
-	clients       map[string]*lspClient // keyed by normalized module root
+	mu      sync.Mutex
+	clients map[string]*lspClient // keyed by normalized module root
+	// starting: partidas de gopls em curso por raiz. Restaurar uma sessão com
+	// vários arquivos Go abria um gopls por DidOpen concorrente (cada um
+	// começando a carregar o workspace) para depois matar todos menos um.
+	starting      map[string]chan struct{}
 	OnDiagnostics func(LSPDiagnosticsEvent)
+
+	// startClient é trocável em testes; nil usa startGoplsClient.
+	startClient func(ctx context.Context, bin, modRoot, absWS string, onDiag func(LSPDiagnosticsEvent)) (*lspClient, error)
 }
 
 // NewLSPManager creates an LSPManager with a diagnostics callback.
@@ -72,7 +79,51 @@ func NewLSPManager(onDiag func(LSPDiagnosticsEvent)) *LSPManager {
 	}
 }
 
+// A resolução do gopls roda a cada DidChange/Hover/Definition (ou seja, por
+// tecla): exec.LookPath faz um stat por entrada do PATH (vezes PATHEXT no
+// Windows). O resultado fica em cache; a ausência expira rápido para que um
+// gopls recém-instalado seja notado sem reiniciar a IDE.
+const (
+	goplsFoundTTL   = 5 * time.Minute
+	goplsMissingTTL = 15 * time.Second
+)
+
+var goplsLookup struct {
+	mu      sync.Mutex
+	bin     string
+	checked time.Time
+	valid   bool
+}
+
+// lookupGoplsBinary é trocável em testes.
+var lookupGoplsBinary = resolveGoplsBinary
+
 func findGoplsBinary() string {
+	goplsLookup.mu.Lock()
+	defer goplsLookup.mu.Unlock()
+	if goplsLookup.valid {
+		ttl := goplsFoundTTL
+		if goplsLookup.bin == "" {
+			ttl = goplsMissingTTL
+		}
+		if time.Since(goplsLookup.checked) < ttl {
+			return goplsLookup.bin
+		}
+	}
+	goplsLookup.bin = lookupGoplsBinary()
+	goplsLookup.checked = time.Now()
+	goplsLookup.valid = true
+	return goplsLookup.bin
+}
+
+// forgetGoplsBinary descarta o cache (o binário cacheado falhou ao iniciar).
+func forgetGoplsBinary() {
+	goplsLookup.mu.Lock()
+	goplsLookup.valid = false
+	goplsLookup.mu.Unlock()
+}
+
+func resolveGoplsBinary() string {
 	if p, err := exec.LookPath("gopls"); err == nil && p != "" {
 		return p
 	}
@@ -164,27 +215,51 @@ func (m *LSPManager) getOrStartClient(ctx context.Context, workspaceDir, absFile
 	modRoot := findGoModuleRoot(workspaceDir, absFile)
 	key := strings.ToLower(filepath.ToSlash(modRoot))
 
-	m.mu.Lock()
-	if cl, ok := m.clients[key]; ok && cl.isAlive() {
+	for {
+		m.mu.Lock()
+		if cl, ok := m.clients[key]; ok && cl.isAlive() {
+			m.mu.Unlock()
+			return cl, nil
+		}
+		wait, busy := m.starting[key]
+		if !busy {
+			if m.starting == nil {
+				m.starting = make(map[string]chan struct{})
+			}
+			wait = make(chan struct{})
+			m.starting[key] = wait
+			m.mu.Unlock()
+			break
+		}
 		m.mu.Unlock()
-		return cl, nil
+		// Outra chamada já está subindo o gopls desta raiz: espera e reusa.
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	start := m.startClient
+	if start == nil {
+		start = startGoplsClient
+	}
+	absWS, _ := filepath.Abs(strings.TrimSpace(workspaceDir))
+	cl, err := start(ctx, bin, modRoot, absWS, m.OnDiagnostics)
+
+	m.mu.Lock()
+	wait := m.starting[key]
+	delete(m.starting, key)
+	if err == nil {
+		m.clients[key] = cl
 	}
 	m.mu.Unlock()
+	close(wait)
 
-	absWS, _ := filepath.Abs(strings.TrimSpace(workspaceDir))
-	cl, err := startGoplsClient(ctx, bin, modRoot, absWS, m.OnDiagnostics)
 	if err != nil {
+		forgetGoplsBinary() // o caminho cacheado pode ter sumido/mudado.
 		return nil, err
 	}
-
-	m.mu.Lock()
-	if existing, ok := m.clients[key]; ok && existing.isAlive() {
-		m.mu.Unlock()
-		cl.Close()
-		return existing, nil
-	}
-	m.clients[key] = cl
-	m.mu.Unlock()
 	return cl, nil
 }
 

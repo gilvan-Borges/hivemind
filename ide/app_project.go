@@ -233,9 +233,9 @@ func (a *App) startWatcher(root string) {
 func (a *App) onFSChange(ev idecore.FileChangeEvent) {
 	hasFSChanges := len(ev.Changed) > 0 || ev.Overflow
 	if hasFSChanges && a.fileIndex != nil {
-		go func(target string) {
-			_ = a.fileIndex.Refresh(target)
-		}(ev.Root)
+		// Invalidate coalesce rajadas: uma varredura por segundo por projeto,
+		// em vez de uma por lote do watcher.
+		a.fileIndex.Invalidate(ev.Root)
 	}
 	if a.resident != nil {
 		a.resident.NoteHostEvent("arquivo")
@@ -386,7 +386,11 @@ func (a *App) DeleteSession(workspace, sessionID string) error {
 
 // SearchText performs parallel global text search (Ctrl+Shift+F) reusing the in-memory FileIndex.
 func (a *App) SearchText(workspace, query string) ([]idecore.TextSearchMatch, error) {
-	return idecore.SearchWorkspaceTextIndexed(a.fileIndex, workspace, query, 120)
+	// Quem continua digitando torna a busca anterior inútil: cancela-a em vez de
+	// deixar até 8 workers lendo o projeto inteiro à toa.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer a.search.begin(strings.ToLower(filepath.Clean(strings.TrimSpace(workspace))), cancel)()
+	return idecore.SearchWorkspaceTextContext(ctx, a.fileIndex, workspace, query, 120)
 }
 
 // CreateFile creates a new empty file inside workspace.

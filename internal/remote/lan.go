@@ -30,6 +30,16 @@ const (
 	lanBoxName     = "lan-bridge-box"
 	lanTokenPrefix = "hmlan_"
 
+	// maxRedeemBytes limita o corpo do resgate (três campos curtos em base64).
+	// A rota é pública: não pode usar o teto de 32 MiB dos quadros.
+	maxRedeemBytes = 16 << 10
+	// maxFrameBytes é o maior quadro LAN que ainda pode abrir num plaintext
+	// aceito: base64 de (versão + maxPlainBytes + MAC) mais folga para o
+	// envelope JSON e para serializadores que escapam "/" como "\/" (1 em cada
+	// 64 símbolos do base64). O corpo é lido ANTES da autenticação, então o teto
+	// fica rente ao que um aparelho pareado realmente envia.
+	maxFrameBytes = (maxPlainBytes+1+16+2)/3*4 + (512 << 10)
+
 	redeemMaxFails = 8
 	redeemWindow   = 10 * time.Minute
 	redeemBlock    = 15 * time.Minute
@@ -56,6 +66,8 @@ type localCap struct{}
 type localKey struct{}
 
 type peerKey struct{}
+
+type streamGateKey struct{}
 
 type lanFrame struct {
 	V        int                  `json:"v"`
@@ -180,6 +192,10 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, next http.Han
 		next.ServeHTTP(w, r)
 		return
 	}
+	var gate <-chan struct{}
+	if r.URL.Path == "/api/v1/events" {
+		gate = s.currentStreamGate()
+	}
 	plain, peer, ok := s.acceptFrame(w, r)
 	if !ok {
 		return
@@ -193,7 +209,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, next http.Han
 	r2.ContentLength = int64(len(plain))
 	r2 = r2.WithContext(context.WithValue(r2.Context(), peerKey{}, peer))
 	if r.URL.Path == "/api/v1/events" {
-		next.ServeHTTP(w, r2)
+		next.ServeHTTP(w, r2.WithContext(context.WithValue(r2.Context(), streamGateKey{}, gate)))
 		return
 	}
 	sw := &sealWriter{dst: w, srv: s, peer: peer}
@@ -223,7 +239,15 @@ func (s *Server) writeResume(w http.ResponseWriter, peer [32]byte) {
 
 func (s *Server) acceptFrame(w http.ResponseWriter, r *http.Request) ([]byte, [32]byte, bool) {
 	var zero [32]byte
-	body, err := readLimited(r, maxBodyBytes)
+	// Sem aparelho pareado nenhum quadro pode ser válido: recusa sem ler o corpo.
+	s.mu.Lock()
+	paired := s.cfg.TokenHash != "" && len(s.cfg.Devices) > 0
+	s.mu.Unlock()
+	if !paired {
+		writeAPIError(w, http.StatusUnauthorized, relaywire.CodeUnauthorized, "não autorizado")
+		return nil, zero, false
+	}
+	body, err := readLimited(r, maxFrameBytes)
 	if err != nil {
 		writeAPIError(w, http.StatusRequestEntityTooLarge, relaywire.CodeInvalid, "corpo grande demais")
 		return nil, zero, false
@@ -324,7 +348,7 @@ func (s *Server) handleRedeem(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusTooManyRequests, relaywire.CodeRateLimited, "muitas tentativas")
 		return
 	}
-	body, err := readLimited(r, maxBodyBytes)
+	body, err := readLimited(r, maxRedeemBytes)
 	if err != nil {
 		s.noteRedeemFail(ip)
 		writeAPIError(w, http.StatusRequestEntityTooLarge, relaywire.CodeInvalid, "corpo grande demais")
@@ -405,6 +429,8 @@ func (s *Server) handleRedeem(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusInternalServerError, relaywire.CodeInternal, "falha ao gravar o estado")
 		return
 	}
+	// O pareamento novo substitui o aparelho anterior: o stream dele acaba aqui.
+	s.dropStreamsLocked()
 	s.mu.Unlock()
 
 	sealed, err := offerKey.SealJSON(appPub, redeemOK{
@@ -580,6 +606,10 @@ func (w *sealWriter) finish() {
 func readLimited(r *http.Request, n int64) ([]byte, error) {
 	if r.Body == nil {
 		return nil, nil
+	}
+	// Tamanho declarado acima do teto: recusa sem ler nem alocar nada.
+	if r.ContentLength > n {
+		return nil, fmt.Errorf("corpo grande demais")
 	}
 	b, err := io.ReadAll(io.LimitReader(r.Body, n+1))
 	if err != nil {

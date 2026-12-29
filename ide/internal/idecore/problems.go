@@ -60,6 +60,9 @@ func StripANSI(s string) string {
 	return ansiEscapeRe.ReplaceAllString(s, "")
 }
 
+// maxParsedProblems limita quantos problemas ParseBuildProblems devolve.
+const maxParsedProblems = 200
+
 // ParseBuildProblems parses compiler, linter, and test output across Go, TypeScript/Angular,
 // Java/Maven, Python, and Rust into deduplicated clickable ProblemItem entries.
 func ParseBuildProblems(output, workspace string) []ProblemItem {
@@ -83,7 +86,7 @@ func ParseBuildProblems(output, workspace string) []ProblemItem {
 			it.Severity = "error"
 		}
 		key := fmt.Sprintf("%s:%d:%d:%s", strings.ToLower(it.File), it.Line, it.Col, it.Message)
-		if seen[key] || len(out) >= 200 {
+		if seen[key] || len(out) >= maxParsedProblems {
 			return
 		}
 		seen[key] = true
@@ -93,6 +96,9 @@ func ParseBuildProblems(output, workspace string) []ProblemItem {
 	var pendingRustSev, pendingRustCode, pendingRustMsg string
 
 	for i := 0; i < len(lines); i++ {
+		if len(out) >= maxParsedProblems {
+			break // teto atingido: o resto só custaria regex e os.Stat por linha.
+		}
 		line := lines[i]
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {

@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/gilvan-Borges/HiveMind/internal/procx"
 )
 
 const mechanismDarwin = "seatbelt"
@@ -49,6 +51,11 @@ func runPlatform(ctx context.Context, opts Options) (Result, error) {
 	cmd := exec.CommandContext(runCtx, sbPath, args...)
 	cmd.Dir = opts.WorkDir
 	cmd.Env = sanitizedEnv(opts.ExtraEnv)
+	// Grupo de processos próprio: no timeout/cancelamento o grupo inteiro é
+	// morto (não só o sandbox-exec) e WaitDelay limita a espera pelos pipes
+	// que um neto ainda segure.
+	procx.ConfigureContext(cmd)
+	cmd.WaitDelay = waitDelay
 
 	var stdout, stderr cappedBuffer
 	stdout.max = opts.MaxOutputBytes

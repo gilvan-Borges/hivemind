@@ -1,4 +1,5 @@
 import "./hivebee.css";
+import { createIdleLoop, easeToward } from "./life-loop";
 
 export type HiveBeeState = "idle" | "notify" | "working" | "sleep" | "error";
 export type HiveBeeTheme = "honey" | "gold";
@@ -294,20 +295,8 @@ export function attachBeeLife(el: HTMLElement): BeeLifeController {
   const face = el.querySelector<SVGGElement>(".mc-face-track");
   let alive = true;
   let blinkTimer = 0;
-  let rafId = 0;
   const pointer = { x: window.innerWidth / 2, y: window.innerHeight / 2, on: false };
   const cur = { px: 0, py: 0, fx: 0, fy: 0 };
-
-  const onMove = (e: MouseEvent) => {
-    pointer.x = e.clientX;
-    pointer.y = e.clientY;
-    pointer.on = true;
-  };
-  const onLeave = () => {
-    pointer.on = false;
-  };
-  window.addEventListener("mousemove", onMove);
-  document.addEventListener("mouseleave", onLeave);
 
   const scheduleBlink = () => {
     if (!alive) return;
@@ -322,8 +311,13 @@ export function attachBeeLife(el: HTMLElement): BeeLifeController {
   };
   scheduleBlink();
 
-  const tick = () => {
-    if (!alive) return;
+  // Último transform escrito: só toca o SVG quando o valor formatado muda.
+  let lastPupils = "";
+  let lastFace = "";
+  // O loop dorme quando olhos/rosto já chegaram ao alvo; o ponteiro (onMove /
+  // onLeave) e a volta da janela ao primeiro plano o acordam.
+  const loop = createIdleLoop(() => {
+    if (!alive || document.hidden) return false;
     const r = el.getBoundingClientRect();
     let tx = 0;
     let ty = 0;
@@ -335,15 +329,39 @@ export function attachBeeLife(el: HTMLElement): BeeLifeController {
       tx = (dx / d) * s;
       ty = (dy / d) * s;
     }
-    cur.px += (tx * 4.2 - cur.px) * 0.14;
-    cur.py += (ty * 3.1 - cur.py) * 0.14;
-    cur.fx += (tx * 2.4 - cur.fx) * 0.1;
-    cur.fy += (ty * 1.6 - cur.fy) * 0.1;
-    if (pupils) pupils.setAttribute("transform", `translate(${cur.px.toFixed(2)},${cur.py.toFixed(2)})`);
-    if (face) face.setAttribute("transform", `translate(${cur.fx.toFixed(2)},${cur.fy.toFixed(2)})`);
-    rafId = requestAnimationFrame(tick);
+    const tpx = tx * 4.2;
+    const tpy = ty * 3.1;
+    const tfx = tx * 2.4;
+    const tfy = ty * 1.6;
+    cur.px = easeToward(cur.px, tpx, 0.14);
+    cur.py = easeToward(cur.py, tpy, 0.14);
+    cur.fx = easeToward(cur.fx, tfx, 0.1);
+    cur.fy = easeToward(cur.fy, tfy, 0.1);
+    const pupilsT = `translate(${cur.px.toFixed(2)},${cur.py.toFixed(2)})`;
+    const faceT = `translate(${cur.fx.toFixed(2)},${cur.fy.toFixed(2)})`;
+    if (pupils && pupilsT !== lastPupils) pupils.setAttribute("transform", pupilsT);
+    if (face && faceT !== lastFace) face.setAttribute("transform", faceT);
+    lastPupils = pupilsT;
+    lastFace = faceT;
+    return cur.px !== tpx || cur.py !== tpy || cur.fx !== tfx || cur.fy !== tfy;
+  });
+  const onMove = (e: MouseEvent) => {
+    pointer.x = e.clientX;
+    pointer.y = e.clientY;
+    pointer.on = true;
+    loop.wake();
   };
-  rafId = requestAnimationFrame(tick);
+  const onLeave = () => {
+    pointer.on = false;
+    loop.wake();
+  };
+  const onVisibility = () => {
+    if (!document.hidden) loop.wake();
+  };
+  window.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseleave", onLeave);
+  document.addEventListener("visibilitychange", onVisibility);
+  loop.wake();
 
   return {
     waveNow() {
@@ -361,9 +379,10 @@ export function attachBeeLife(el: HTMLElement): BeeLifeController {
     destroy() {
       alive = false;
       if (blinkTimer) window.clearTimeout(blinkTimer);
-      if (rafId) cancelAnimationFrame(rafId);
+      loop.stop();
       window.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseleave", onLeave);
+      document.removeEventListener("visibilitychange", onVisibility);
     },
   };
 }

@@ -496,7 +496,9 @@ func (a *App) startJevHealthMonitor(parent context.Context) {
 				return
 			case <-ticker.C:
 				probeCtx, cancelProbe := context.WithTimeout(monCtx, 15*time.Second)
-				views := modelx.ProbeAllProvidersHealth(probeCtx, hs, a.currentJevPolicy())
+				// Variante de fundo: a cota de provedores saudáveis é
+				// sondada a cada 5 min, não a cada tick (ver modelx).
+				views := modelx.ProbeProvidersHealthBackground(probeCtx, hs, a.currentJevPolicy())
 				cancelProbe()
 				a.emitProviderHealth(views, false)
 			}

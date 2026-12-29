@@ -1,4 +1,4 @@
-﻿package diffscan
+package diffscan
 
 import (
 	"strings"
@@ -72,4 +72,3 @@ func TestAnalyzePRFilesDetectsFindingsAndSkipsTestNoise(t *testing.T) {
 		t.Fatalf("unexpected dossier section:\n%s", section)
 	}
 }
-
