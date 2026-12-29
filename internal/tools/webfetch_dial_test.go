@@ -11,6 +11,8 @@ import (
 	"testing"
 )
 
+func noProxy(*http.Request) (*url.URL, error) { return nil, nil }
+
 func TestCheckWebDialAddr(t *testing.T) {
 	for _, tc := range []struct {
 		addr                 string
@@ -58,9 +60,7 @@ func TestWebFetchTransportRefusesNameResolvingToLoopback(t *testing.T) {
 	target := "http://localhost:" + u.Port() + "/"
 
 	get := func(allowLoopback bool) error {
-		dialer := newWebFetchDialer(allowLoopback)
-		dialer.fromEnv = func(*http.Request) (*url.URL, error) { return nil, nil }
-		tr := newWebFetchTransport(dialer)
+		tr := newWebFetchRoundTripper(allowLoopback, noProxy)
 		defer tr.CloseIdleConnections()
 		resp, err := (&http.Client{Transport: tr}).Get(target)
 		if err == nil {
@@ -91,14 +91,12 @@ func TestWebFetchWorksBehindLoopbackProxy(t *testing.T) {
 	defer proxy.Close()
 	proxyURL, _ := url.Parse(proxy.URL)
 
-	dialer := newWebFetchDialer(false)
-	dialer.fromEnv = func(req *http.Request) (*url.URL, error) {
+	tr := newWebFetchRoundTripper(false, func(req *http.Request) (*url.URL, error) {
 		if req.URL.Hostname() == "docs.example.com" {
 			return proxyURL, nil
 		}
 		return nil, nil
-	}
-	tr := newWebFetchTransport(dialer)
+	})
 	defer tr.CloseIdleConnections()
 	d := Deps{HTTPClient: &http.Client{Transport: tr}}
 	out, err := d.webFetch(context.Background(), webFetchArgs{URL: "http://docs.example.com/guia"})
@@ -115,15 +113,21 @@ func TestWebFetchWorksBehindLoopbackProxy(t *testing.T) {
 		resp.Body.Close()
 		t.Fatal("outro serviço em loopback não pode ser alcançado")
 	}
+	// Nem o próprio proxy, quando é ele o alvo e NO_PROXY o deixa sem proxy.
+	asked.Store("")
+	if resp, err := (&http.Client{Transport: tr}).Get("http://localhost:" + proxyURL.Port() + "/admin"); err == nil {
+		resp.Body.Close()
+		t.Fatalf("o proxy foi alcançado como alvo direto: %v", asked.Load())
+	} else if !strings.Contains(err.Error(), "resolve para loopback") {
+		t.Fatal(err)
+	}
 }
 
 // O motivo da recusa chega ao agente em vez de virar uma URL cortada.
 func TestWebFetchReportsDialRefusal(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
-	dialer := newWebFetchDialer(false)
-	dialer.fromEnv = func(*http.Request) (*url.URL, error) { return nil, nil }
-	tr := newWebFetchTransport(dialer)
+	tr := newWebFetchRoundTripper(false, noProxy)
 	defer tr.CloseIdleConnections()
 	// WebFetchAllowLoopback libera o literal em parseWebURL; quem recusa é o dialer.
 	d := Deps{HTTPClient: &http.Client{Transport: tr}, WebFetchAllowLoopback: true}
@@ -134,11 +138,11 @@ func TestWebFetchReportsDialRefusal(t *testing.T) {
 }
 
 func TestDefaultWebFetchClientIsGuarded(t *testing.T) {
-	tr, ok := (Deps{}).httpClient().Transport.(*http.Transport)
+	tr, ok := (Deps{}).httpClient().Transport.(*webFetchRoundTripper)
 	if !ok || tr != webFetchTransport(false) {
 		t.Fatalf("cliente padrão sem o transporte protegido: %T", (Deps{}).httpClient().Transport)
 	}
-	if _, err := tr.DialContext(context.Background(), "tcp", "169.254.169.254:80"); err == nil || !strings.Contains(err.Error(), "link-local") {
+	if _, err := tr.direct.DialContext(context.Background(), "tcp", "169.254.169.254:80"); err == nil || !strings.Contains(err.Error(), "link-local") {
 		t.Fatalf("dial = %v", err)
 	}
 }

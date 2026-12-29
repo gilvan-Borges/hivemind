@@ -1,7 +1,7 @@
 package tools
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -62,76 +62,63 @@ type webDialBlockedError struct{ reason string }
 
 func (e *webDialBlockedError) Error() string { return e.reason }
 
-// webFetchDialer dials for the default web_fetch client. Connections to the
-// target go through the guarded dialer; connections to a proxy configured in
-// the environment do not, because a proxy normally lives on loopback or a
-// private address. Behind a proxy the name is resolved by the proxy, so only
-// parseWebURL applies to the target; egress filtering is then the proxy's job.
-type webFetchDialer struct {
-	guarded *net.Dialer
-	plain   *net.Dialer
+// webFetchRoundTripper sends each request either straight to the target, through
+// the guarded dialer, or to the proxy the environment picks for that request.
+// The proxy itself is dialed without the guard, because it normally lives on
+// loopback or a private address. The two paths have separate transports, so an
+// address that serves as a proxy is still refused as a direct target.
+//
+// Behind a proxy the name is resolved by the proxy, so only parseWebURL applies
+// to the target; egress filtering is then the proxy's job.
+type webFetchRoundTripper struct {
 	fromEnv func(*http.Request) (*url.URL, error)
-
-	mu      sync.RWMutex
-	proxies map[string]struct{} // "host:port" of the proxies in use
+	direct  *http.Transport
+	proxied *http.Transport
 }
 
-func newWebFetchDialer(allowLoopback bool) *webFetchDialer {
-	return &webFetchDialer{
-		guarded: &net.Dialer{
-			Timeout:   webFetchTimeout,
-			KeepAlive: 30 * time.Second,
-			Control: func(_, address string, _ syscall.RawConn) error {
-				return checkWebDialAddr(address, allowLoopback)
-			},
+func newWebFetchRoundTripper(allowLoopback bool, fromEnv func(*http.Request) (*url.URL, error)) *webFetchRoundTripper {
+	guarded := &net.Dialer{
+		Timeout:   webFetchTimeout,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			return checkWebDialAddr(address, allowLoopback)
 		},
-		plain:   &net.Dialer{Timeout: webFetchTimeout, KeepAlive: 30 * time.Second},
-		fromEnv: http.ProxyFromEnvironment,
-		proxies: map[string]struct{}{},
+	}
+	plain := &net.Dialer{Timeout: webFetchTimeout, KeepAlive: 30 * time.Second}
+	return &webFetchRoundTripper{
+		fromEnv: fromEnv,
+		direct:  newWebFetchTransport(nil, guarded),
+		proxied: newWebFetchTransport(func(req *http.Request) (*url.URL, error) {
+			u, err := fromEnv(req)
+			if err == nil && u == nil {
+				// Without a proxy this transport would reach the target unguarded.
+				err = errors.New("web_fetch recusado: proxy indisponível")
+			}
+			return u, err
+		}, plain),
 	}
 }
 
-// proxy is the transport's Proxy func: the environment decides, and the proxy
-// address is remembered so DialContext recognises it.
-func (w *webFetchDialer) proxy(req *http.Request) (*url.URL, error) {
+func (w *webFetchRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	u, err := w.fromEnv(req)
-	if err == nil && u != nil {
-		addr := proxyDialAddr(u)
-		w.mu.Lock()
-		w.proxies[addr] = struct{}{}
-		w.mu.Unlock()
-	}
-	return u, err
-}
-
-func (w *webFetchDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	w.mu.RLock()
-	_, isProxy := w.proxies[strings.ToLower(addr)]
-	w.mu.RUnlock()
-	if isProxy {
-		return w.plain.DialContext(ctx, network, addr)
-	}
-	return w.guarded.DialContext(ctx, network, addr)
-}
-
-// proxyDialAddr is the "host:port" net/http dials for proxy u.
-func proxyDialAddr(u *url.URL) string {
-	port := u.Port()
-	if port == "" {
-		switch strings.ToLower(u.Scheme) {
-		case "https":
-			port = "443"
-		case "socks5", "socks5h":
-			port = "1080"
-		default:
-			port = "80"
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
 		}
+		return nil, err
 	}
-	return strings.ToLower(net.JoinHostPort(u.Hostname(), port))
+	if u != nil {
+		return w.proxied.RoundTrip(req)
+	}
+	return w.direct.RoundTrip(req)
 }
 
-// newWebFetchTransport builds the transport of the default web_fetch client.
-func newWebFetchTransport(dialer *webFetchDialer) *http.Transport {
+func (w *webFetchRoundTripper) CloseIdleConnections() {
+	w.direct.CloseIdleConnections()
+	w.proxied.CloseIdleConnections()
+}
+
+func newWebFetchTransport(proxy func(*http.Request) (*url.URL, error), dialer *net.Dialer) *http.Transport {
 	var tr *http.Transport
 	if def, ok := http.DefaultTransport.(*http.Transport); ok {
 		tr = def.Clone()
@@ -144,7 +131,7 @@ func newWebFetchTransport(dialer *webFetchDialer) *http.Transport {
 			ExpectContinueTimeout: time.Second,
 		}
 	}
-	tr.Proxy = dialer.proxy
+	tr.Proxy = proxy
 	tr.DialContext = dialer.DialContext
 	// A dial hook set by whoever replaced http.DefaultTransport would bypass
 	// the guard for TLS connections.
@@ -156,16 +143,16 @@ func newWebFetchTransport(dialer *webFetchDialer) *http.Transport {
 // (one per carve-out setting) instead of leaking a transport per fetch.
 var (
 	webFetchTransportOnce         sync.Once
-	webFetchTransportStrict       *http.Transport
+	webFetchTransportStrict       *webFetchRoundTripper
 	webFetchTransportLoopbackOnce sync.Once
-	webFetchTransportLoopback     *http.Transport
+	webFetchTransportLoopback     *webFetchRoundTripper
 )
 
-func webFetchTransport(allowLoopback bool) *http.Transport {
+func webFetchTransport(allowLoopback bool) *webFetchRoundTripper {
 	if allowLoopback {
-		webFetchTransportLoopbackOnce.Do(func() { webFetchTransportLoopback = newWebFetchTransport(newWebFetchDialer(true)) })
+		webFetchTransportLoopbackOnce.Do(func() { webFetchTransportLoopback = newWebFetchRoundTripper(true, http.ProxyFromEnvironment) })
 		return webFetchTransportLoopback
 	}
-	webFetchTransportOnce.Do(func() { webFetchTransportStrict = newWebFetchTransport(newWebFetchDialer(false)) })
+	webFetchTransportOnce.Do(func() { webFetchTransportStrict = newWebFetchRoundTripper(false, http.ProxyFromEnvironment) })
 	return webFetchTransportStrict
 }
