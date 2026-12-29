@@ -19,6 +19,7 @@ import (
 func HeadlessBridgeOptions() remote.HeadlessOptions {
 	return remote.HeadlessOptions{
 		Deps: func(hub *remote.Hub) remote.Deps {
+			TrustRecentProjects(hub)
 			sessions := NewSessionManager(hub.HandleLaneEvent)
 			residentMgr := NewResidentManager(ResidentManagerOptions{
 				Sessions: sessions,
@@ -34,6 +35,12 @@ func HeadlessBridgeOptions() remote.HeadlessOptions {
 		},
 		OnExit: modelx.FlushAIUsage,
 	}
+}
+
+// TrustRecentProjects lets a paired phone keep using the projects of the
+// "recent" list, which holds only folders the user opened on this computer.
+func TrustRecentProjects(hub *remote.Hub) {
+	hub.SetRecentWorkspaces(func() []string { return LoadRecentProjects("") })
 }
 
 // registerProjectWithStack registers the starting workspace with the IDE's
