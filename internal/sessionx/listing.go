@@ -109,27 +109,8 @@ func ListWorkspaceSessions(ctx context.Context, workspace string) (WorkspaceSess
 		inTok, outTok, totTok, cachedTok := m.InputTokens, m.OutputTokens, m.TotalTokens, m.CachedReadTokens
 		// Backfill older sessions whose index.json predates token fields.
 		if totTok == 0 {
-			if got, err := store.Get(ctx, &session.GetRequest{
-				AppName:   AppName,
-				UserID:    UserID,
-				SessionID: m.ID,
-			}); err == nil && got.Session != nil {
-				evs := got.Session.Events()
-				for k := 0; k < evs.Len(); k++ {
-					ev := evs.At(k)
-					if ev == nil || ev.Partial || ev.LLMResponse.UsageMetadata == nil {
-						continue
-					}
-					u := ev.LLMResponse.UsageMetadata
-					inTok += int64(u.PromptTokenCount)
-					outTok += int64(u.CandidatesTokenCount)
-					cachedTok += int64(u.CachedContentTokenCount)
-					t := int64(u.TotalTokenCount)
-					if t == 0 && (u.PromptTokenCount > 0 || u.CandidatesTokenCount > 0) {
-						t = int64(u.PromptTokenCount) + int64(u.CandidatesTokenCount)
-					}
-					totTok += t
-				}
+			if d, ok := store.digest(ctx, m.ID); ok {
+				inTok, outTok, totTok, cachedTok = d.inTok, d.outTok, d.totTok, d.cachedTok
 			}
 		}
 
@@ -157,6 +138,7 @@ func ListWorkspaceSessions(ctx context.Context, workspace string) (WorkspaceSess
 		})
 	}
 	store.annotateConversations(ctx, out.Sessions)
+	store.pruneDigests(out.Sessions)
 	return out, nil
 }
 
