@@ -15,7 +15,16 @@ const fakeSecret = "sk-test-fake-0000"
 
 func fakeHome(t *testing.T, files ...string) string {
 	t.Helper()
-	home := t.TempDir()
+	// Fora de /tmp, como uma home real: a sandbox monta um /tmp próprio.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.MkdirTemp(cwd, "home-teste-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	for _, name := range files {
 		path := filepath.Join(home, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -79,11 +88,15 @@ func TestSandboxHidesCredentials(t *testing.T) {
 }
 
 func TestSandboxHidesSymlinkedCredentials(t *testing.T) {
-	home := fakeHome(t, "dotfiles/npmrc", "dotfiles/ssh/id_ed25519")
+	home := fakeHome(t, "dotfiles/npmrc", "dotfiles/ssh/id_ed25519", "notas.txt")
 	for link, target := range map[string]string{".npmrc": "dotfiles/npmrc", ".ssh": "dotfiles/ssh"} {
 		if err := os.Symlink(filepath.Join(home, target), filepath.Join(home, link)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Sem esta checagem, uma sandbox que nem inicia passaria no teste abaixo.
+	if out, err := catInSandbox(t, home, nil, filepath.Join(home, "notas.txt")); err != nil || !strings.Contains(out, fakeSecret) {
+		t.Fatalf("a sandbox não funciona com credenciais em links: %q %v", out, err)
 	}
 	for _, name := range []string{".npmrc", "dotfiles/npmrc", ".ssh/id_ed25519", "dotfiles/ssh/id_ed25519"} {
 		if out, _ := catInSandbox(t, home, nil, filepath.Join(home, name)); strings.Contains(out, fakeSecret) {

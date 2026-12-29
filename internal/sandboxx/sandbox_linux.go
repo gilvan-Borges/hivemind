@@ -137,8 +137,12 @@ func runPlatform(ctx context.Context, opts Options) (Result, error) {
 	}
 	if home, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(home) != "" {
 		for _, sub := range credentialDirs {
-			p := filepath.Join(home, sub)
-			if _, sErr := os.Stat(p); sErr == nil {
+			// O bwrap não monta sobre um link simbólico e nem iniciaria.
+			p, sErr := filepath.EvalSymlinks(filepath.Join(home, sub))
+			if sErr != nil {
+				continue
+			}
+			if info, sErr := os.Stat(p); sErr == nil && info.IsDir() {
 				args = append(args, "--tmpfs", p)
 			}
 		}
