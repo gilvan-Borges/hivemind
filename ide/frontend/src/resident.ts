@@ -1,5 +1,5 @@
 import { icons } from "./icons";
-import { autoResizeTextarea, groupConversationItems, sanitizeAssistantText, summarizeActivityGroup } from "./chat-timeline";
+import { appendSanitizedChunk, autoResizeTextarea, groupConversationItems, sanitizeAssistantText, summarizeActivityGroup } from "./chat-timeline";
 import { renderMarkdownStreamed } from "./markdown";
 import { bindModelPickerPairs, renderModelPickerPairHtml } from "./models";
 import type { ChatMessage, ExternalSession, LoopSummary, ResidentAuditEntry, ResidentMemoryFact, ResidentRoutine, ResidentStatus, SharedConversation } from "./types";
@@ -137,8 +137,34 @@ export async function refreshResidentStatus(): Promise<void> {
   }
 }
 
-export const EXTERNAL_SESSION_POLL_MS = 2000;
+// ExternalSessions enumera processos no Go: só vale a pena enquanto a lista
+// está na tela (sub-aba "Segurança & Cofre") e a janela está visível.
+export const EXTERNAL_SESSION_POLL_MS = 5000;
 let externalSessionTimer = 0;
+
+export interface ExternalSessionPollContext {
+  activeEditorPath: string;
+  subTab: ResidentSubTab;
+  visibility: string;
+}
+
+/** A lista de sessões externas está na tela? (aba Agent Hive + sub-aba de segurança) */
+export function externalSessionsOnScreen(ctx: Pick<ExternalSessionPollContext, "activeEditorPath" | "subTab">): boolean {
+  return ctx.activeEditorPath === RESIDENT_TAB_KEY && ctx.subTab === "security";
+}
+
+/** Deve consultar o Go neste tick? Só com a lista na tela e a janela visível. */
+export function shouldPollExternalSessions(ctx: ExternalSessionPollContext): boolean {
+  return externalSessionsOnScreen(ctx) && ctx.visibility === "visible";
+}
+
+function externalSessionPollContext(): ExternalSessionPollContext {
+  return {
+    activeEditorPath: state.activeEditorPath,
+    subTab: residentState.subTab,
+    visibility: typeof document === "undefined" ? "hidden" : document.visibilityState,
+  };
+}
 
 function externalSessionsHtml(): string {
   if (residentState.externalSessions.length === 0) {
@@ -151,11 +177,15 @@ function externalSessionsHtml(): string {
 
 export function startExternalSessionPoll(): void {
   if (externalSessionTimer) return;
+  if (!externalSessionsOnScreen(externalSessionPollContext())) return;
   externalSessionTimer = window.setInterval(() => {
-    if (state.activeEditorPath !== RESIDENT_TAB_KEY) {
+    const ctx = externalSessionPollContext();
+    if (!externalSessionsOnScreen(ctx)) {
+      // Saiu da sub-aba: o timer morre e volta quando ela for renderizada de novo.
       stopExternalSessionPoll();
       return;
     }
+    if (!shouldPollExternalSessions(ctx)) return; // janela oculta: pula o tick
     void refreshExternalSessions();
   }, EXTERNAL_SESSION_POLL_MS);
 }
@@ -251,7 +281,84 @@ export function updateResidentStatusChip(): void {
       : "Agent Hive — clique para abrir";
 }
 
+/** Campo com foco (e seleção) antes de um re-render, para devolver depois. */
+export interface InputFocusSnapshot {
+  id: string;
+  start: number | null;
+  end: number | null;
+}
+
+interface FocusableLike {
+  id?: string;
+  tagName?: string;
+  selectionStart?: number | null;
+  selectionEnd?: number | null;
+  focus?: () => void;
+  setSelectionRange?: (start: number, end: number) => void;
+}
+
+/**
+ * Registra o campo focado dentro da área que será re-renderizada. Vale para
+ * QUALQUER input/textarea/select com id, não uma lista fixa: um campo novo
+ * (ex.: o filtro da auditoria) não perde o foco a cada tecla.
+ */
+export function captureInputFocus(active: FocusableLike | null | undefined, isInsideRenderedArea: boolean): InputFocusSnapshot | null {
+  if (!active || !active.id || !isInsideRenderedArea) return null;
+  const tag = String(active.tagName || "").toLowerCase();
+  if (tag !== "input" && tag !== "textarea" && tag !== "select") return null;
+  let start: number | null = null;
+  let end: number | null = null;
+  if (tag !== "select") {
+    try {
+      start = typeof active.selectionStart === "number" ? active.selectionStart : null;
+      end = typeof active.selectionEnd === "number" ? active.selectionEnd : null;
+    } catch {
+      // tipos de input sem seleção de texto (checkbox, number…)
+    }
+  }
+  return { id: active.id, start, end };
+}
+
+/** Devolve foco e seleção ao campo de mesmo id recriado pelo re-render. */
+export function restoreInputFocus(snapshot: InputFocusSnapshot | null, findById: (id: string) => FocusableLike | null | undefined): boolean {
+  if (!snapshot) return false;
+  const next = findById(snapshot.id);
+  if (!next || typeof next.focus !== "function") return false;
+  next.focus();
+  if (snapshot.start !== null && snapshot.end !== null && typeof next.setSelectionRange === "function") {
+    try {
+      next.setSelectionRange(snapshot.start, snapshot.end);
+    } catch {
+      // tipo de input sem seleção de texto
+    }
+  }
+  return true;
+}
+
+let residentRerenderRaf = 0;
+
+/**
+ * Re-render da aba coalescido em um por frame: eventos de lane (tokens em
+ * streaming) chegam em rajada e cada um reconstruía a aba inteira.
+ */
+function scheduleResidentRerender(): void {
+  if (typeof requestAnimationFrame !== "function") {
+    rerenderResidentIfOpen();
+    return;
+  }
+  if (residentRerenderRaf) return;
+  residentRerenderRaf = requestAnimationFrame(() => {
+    residentRerenderRaf = 0;
+    rerenderResidentIfOpen();
+  });
+}
+
 function rerenderResidentIfOpen(): void {
+  if (residentRerenderRaf) {
+    // Um render imediato já cobre o que estava agendado para o próximo frame.
+    cancelAnimationFrame(residentRerenderRaf);
+    residentRerenderRaf = 0;
+  }
   if (state.activeEditorPath === IDE_SETTINGS_TAB_KEY && state.ideSettingsSection === "agent-hive") {
     renderEditorBodyAsync();
     return;
@@ -259,15 +366,13 @@ function rerenderResidentIfOpen(): void {
   if (state.activeEditorPath !== RESIDENT_TAB_KEY) {
     return;
   }
-  // Preserva o foco do composer quando eventos assíncronos (streaming,
-  // aprovações, refresh) re-renderizam a aba (Spec 007 H007).
+  // Preserva foco e seleção do campo em edição quando eventos assíncronos
+  // (streaming, aprovações, refresh) re-renderizam a aba (Spec 007 H007).
   const active = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
-  const hadChatFocus = Boolean(active && (active.id === "res-chat-input" || active.id === "res-workstream-input"));
+  const body = typeof document !== "undefined" ? document.getElementById("editor-body") : null;
+  const focusSnapshot = captureInputFocus(active as FocusableLike | null, Boolean(active && body?.contains(active)));
   renderEditorBody();
-  if (hadChatFocus) {
-    const next = document.getElementById(active?.id || "");
-    next?.focus();
-  }
+  restoreInputFocus(focusSnapshot, (id) => document.getElementById(id) as FocusableLike | null);
 }
 
 /** Shape mínimo do residentState usado por applyResidentLaneEvent (testável). */
@@ -393,14 +498,14 @@ export function applyResidentLaneEvent(target: ResidentEventTarget, payload: any
     if (messageId) {
       const existing = target.messages.find((m) => m.id === messageId);
       if (existing) {
-        existing.text = ev.partial ? sanitizeAssistantText(`${existing.text}${sanitized}`) : sanitized;
+        existing.text = ev.partial ? appendSanitizedChunk(existing, sanitized) : sanitized;
         return;
       }
     }
     const last = target.messages[target.messages.length - 1];
     const fromOrb = String(ev.origin || "") === "orb";
     if (last && last.kind === "chief" && ev.partial) {
-      last.text = sanitizeAssistantText(`${last.text}${sanitized}`);
+      last.text = appendSanitizedChunk(last, sanitized);
     } else if (last && last.kind === "chief" && !ev.partial) {
       last.text = sanitized;
     } else if (sanitized.trim() !== "" || ev.partial) {
@@ -517,7 +622,7 @@ export function handleResidentLaneEvent(payload: any): void {
   }
 
   updateResidentStatusChip();
-  rerenderResidentIfOpen();
+  scheduleResidentRerender();
 }
 
 export function residentModelSpec(prov?: string, mod?: string): string {
@@ -1092,8 +1197,13 @@ export function bindResidentViewEvents(): void {
     btn.addEventListener("click", () => {
       residentState.subTab = (btn.dataset.resTab as ResidentSubTab) || "chat";
       rerenderResidentIfOpen();
+      // A lista de sessões externas só é consultada com a sub-aba aberta: atualiza na entrada.
+      if (residentState.subTab === "security") void refreshExternalSessions();
     });
   });
+  // Idempotente: religa o poll sempre que a sub-aba de segurança é renderizada
+  // (inclusive ao voltar para a aba Agent Hive pela barra de abas).
+  startExternalSessionPoll();
 
   document.getElementById("btn-res-open-settings")?.addEventListener("click", () => {
     void openIdeSettingsTab("agent-hive");

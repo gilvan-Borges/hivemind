@@ -3,6 +3,8 @@ package jev
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +68,10 @@ type OutcomeLog struct {
 	pairs    map[string]*pairSamples
 	streaks  map[string]*streakState
 	lastWork map[string]workRef
+
+	// Até onde o arquivo atual já está na memória. Protegidos por writeMu.
+	file os.FileInfo // identidade do arquivo lido; nil = nenhum
+	off  int64
 }
 
 type sample struct {
@@ -129,9 +135,49 @@ func OpenOutcomeLog(path string) *OutcomeLog {
 	if strings.TrimSpace(path) == "" {
 		return l
 	}
-	l.loadFile(path + outcomesPrevSuffix)
-	l.loadFile(path)
+	l.reloadLocked(true)
 	return l
+}
+
+type sharedOutcome struct {
+	once sync.Once
+	log  *OutcomeLog
+}
+
+var (
+	sharedOutcomesMu sync.Mutex
+	sharedOutcomes   = map[string]*sharedOutcome{}
+	openOutcomes     = OpenOutcomeLog // testes contam as cargas
+)
+
+// SharedOutcomeLog devolve o log de path compartilhado pelo processo. Cada
+// execução reabria o arquivo e relia (e ressanitizava) até 40 MiB; aqui a carga
+// completa acontece uma vez, e as lanes paralelas veem as amostras umas das
+// outras. Cada chamada lê só o que outros processos (CLI, serve) gravaram desde
+// a anterior; sem novidade, custa um stat. Essas linhas entram nas taxas, mas não
+// viram trabalho pendente: outra lane pode estar no meio de uma execução, e o
+// veredito de QA dela iria para o modelo do outro processo.
+// OpenOutcomeLog continua criando instâncias independentes.
+func SharedOutcomeLog(path string) *OutcomeLog {
+	if strings.TrimSpace(path) == "" {
+		return OpenOutcomeLog(path)
+	}
+	key := filepath.Clean(path)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	sharedOutcomesMu.Lock()
+	e := sharedOutcomes[key]
+	if e == nil {
+		e = &sharedOutcome{}
+		sharedOutcomes[key] = e
+	}
+	sharedOutcomesMu.Unlock()
+	e.once.Do(func() { e.log = openOutcomes(path) })
+	e.log.writeMu.Lock()
+	e.log.syncLocked(false)
+	e.log.writeMu.Unlock()
+	return e.log
 }
 
 // Append sanitizes and appends one outcome, then updates the in-memory prior.
@@ -146,13 +192,7 @@ func (l *OutcomeLog) Append(in Outcome) error {
 	}
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
-	if err := l.writeLineLocked(o); err != nil {
-		return err
-	}
-	l.mu.Lock()
-	l.absorbLocked(o)
-	l.mu.Unlock()
-	return nil
+	return l.writeLineLocked(o)
 }
 
 // NoteQA attributes a QA verdict to the last successful non-QA work in repo.
@@ -369,6 +409,19 @@ func (l *OutcomeLog) absorbLocked(o Outcome) {
 		at = l.now()
 	}
 	ps.items = append(ps.items, sample{at: at.UnixNano(), ok: o.OK})
+	switch {
+	case o.QA == QAApprove || (o.PlanningOK && o.OK):
+		l.bumpLocked(o, true)
+	case o.QA == QAReject:
+		l.bumpLocked(o, false)
+	}
+}
+
+// noteWorkLocked guarda o trabalho que o próximo veredito de QA vai avaliar.
+func (l *OutcomeLog) noteWorkLocked(o Outcome) {
+	if o.Provider == "" || o.Model == "" {
+		return
+	}
 	if o.QA == "" && !o.PlanningOK && o.OK && o.Class != "" && o.Class != ClassQA {
 		// (repo, lane) — lanes paralelas não se sobrescrevem (Spec 06 §4).
 		l.lastWork[o.RepoKey+"\x00"+o.Lane] = workRef{
@@ -381,12 +434,6 @@ func (l *OutcomeLog) absorbLocked(o Outcome) {
 			model:      o.Model,
 			tier:       o.Tier,
 		}
-	}
-	switch {
-	case o.QA == QAApprove || (o.PlanningOK && o.OK):
-		l.bumpLocked(o, true)
-	case o.QA == QAReject:
-		l.bumpLocked(o, false)
 	}
 }
 
@@ -415,28 +462,120 @@ func (l *OutcomeLog) bumpLocked(o Outcome, positive bool) {
 	st.at = o.At
 }
 
-func (l *OutcomeLog) loadFile(path string) {
-	f, err := os.Open(path)
+// reloadLocked refaz a memória a partir do arquivo rotacionado e do atual.
+// Requer writeMu. work diz se as linhas lidas contam como trabalho pendente de
+// QA; com false, o trabalho já anotado por este processo é mantido.
+func (l *OutcomeLog) reloadLocked(work bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pairs = map[string]*pairSamples{}
+	l.streaks = map[string]*streakState{}
+	if work {
+		l.lastWork = map[string]workRef{}
+	}
+	l.file, l.off = nil, 0
+	if f, err := os.Open(l.path + outcomesPrevSuffix); err == nil {
+		l.readLocked(f, work, true)
+		_ = f.Close()
+	}
+	f, err := os.Open(l.path)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 1024), maxOutcomeLine)
-	for sc.Scan() {
-		raw := strings.TrimSpace(sc.Text())
-		if raw == "" || len(raw) > maxOutcomeLine || strings.Contains(raw, `"prompt"`) {
+	info, err := f.Stat()
+	if err != nil {
+		return
+	}
+	l.file = info
+	l.off = l.readLocked(f, work, false)
+}
+
+// syncLocked traz para a memória o que outros processos gravaram desde a última
+// leitura: só o trecho novo ou, se o arquivo foi trocado (rotação), tudo de
+// novo. Requer writeMu.
+func (l *OutcomeLog) syncLocked(work bool) {
+	if strings.TrimSpace(l.path) == "" {
+		return
+	}
+	info, err := os.Stat(l.path)
+	if err != nil {
+		if os.IsNotExist(err) && l.file != nil {
+			l.reloadLocked(work)
+		}
+		return
+	}
+	if l.file == nil || info.Size() < l.off || !os.SameFile(l.file, info) {
+		l.reloadLocked(work)
+		return
+	}
+	if info.Size() == l.off {
+		return
+	}
+	f, err := os.Open(l.path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	// O arquivo pode ter sido trocado entre o Stat e o Open.
+	if opened, err := f.Stat(); err != nil || !os.SameFile(l.file, opened) {
+		l.reloadLocked(work)
+		return
+	}
+	if _, err := f.Seek(l.off, io.SeekStart); err != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.off += l.readLocked(f, work, false)
+}
+
+// readLocked absorve as linhas de r e devolve quantos bytes consumiu. Uma linha
+// sem quebra no fim pode estar pela metade: só é consumida quando tail é true.
+// Requer mu.
+func (l *OutcomeLog) readLocked(r io.Reader, work, tail bool) int64 {
+	br := bufio.NewReaderSize(r, maxOutcomeLine+2)
+	var read int64
+	pending := int64(0) // início de uma linha longa demais, a descartar
+	for {
+		raw, err := br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			pending += int64(len(raw))
 			continue
 		}
-		var o Outcome
-		if json.Unmarshal([]byte(raw), &o) != nil {
-			continue
+		if err != nil && !tail {
+			return read
 		}
-		o = sanitizeOutcome(o, time.Time{})
-		l.absorbLocked(o)
+		if pending == 0 {
+			l.absorbLineLocked(raw, work)
+		}
+		read += pending + int64(len(raw))
+		pending = 0
+		if err != nil {
+			return read
+		}
 	}
 }
 
+func (l *OutcomeLog) absorbLineLocked(line []byte, work bool) {
+	raw := strings.TrimSpace(string(line))
+	if raw == "" || len(raw) > maxOutcomeLine || strings.Contains(raw, `"prompt"`) {
+		return
+	}
+	var o Outcome
+	if json.Unmarshal([]byte(raw), &o) != nil {
+		return
+	}
+	o = sanitizeOutcome(o, time.Time{})
+	l.absorbLocked(o)
+	if work {
+		l.noteWorkLocked(o)
+	}
+}
+
+// writeLineLocked grava o e o põe na memória. O que outros processos gravaram
+// até aqui entra nas taxas, mas não vira trabalho pendente: no meio de uma
+// execução, o veredito de QA seria atribuído ao modelo errado.
 func (l *OutcomeLog) writeLineLocked(o Outcome) error {
 	if strings.TrimSpace(l.path) == "" {
 		return os.ErrInvalid
@@ -446,6 +585,7 @@ func (l *OutcomeLog) writeLineLocked(o Outcome) error {
 		return err
 	}
 	_ = os.Chmod(dir, 0o700)
+	l.syncLocked(false)
 	if err := l.rotateIfNeededLocked(); err != nil {
 		return err
 	}
@@ -458,7 +598,12 @@ func (l *OutcomeLog) writeLineLocked(o Outcome) error {
 	if err != nil {
 		return err
 	}
+	if info, statErr := f.Stat(); statErr == nil && info.Size() > l.off {
+		// Sobrou uma linha sem fim (gravação interrompida): não emenda nela.
+		line = append([]byte{'\n'}, line...)
+	}
 	_, werr := f.Write(line)
+	info, statErr := f.Stat()
 	serr := f.Sync()
 	cerr := f.Close()
 	_ = os.Chmod(l.path, 0o600)
@@ -468,7 +613,24 @@ func (l *OutcomeLog) writeLineLocked(o Outcome) error {
 	if serr != nil {
 		return serr
 	}
-	return cerr
+	if cerr != nil {
+		return cerr
+	}
+	alone := statErr == nil && info.Size() == l.off+int64(len(line)) &&
+		(l.file == nil || os.SameFile(l.file, info))
+	if alone {
+		l.file, l.off = info, info.Size()
+	} else {
+		// Outro processo gravou junto: relê, incluindo a linha nova.
+		l.syncLocked(false)
+	}
+	l.mu.Lock()
+	if alone {
+		l.absorbLocked(o)
+	}
+	l.noteWorkLocked(o)
+	l.mu.Unlock()
+	return nil
 }
 
 func (l *OutcomeLog) rotateIfNeededLocked() error {
@@ -490,7 +652,11 @@ func (l *OutcomeLog) rotateIfNeededLocked() error {
 	if err := os.Remove(prev); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return os.Rename(l.path, prev)
+	if err := os.Rename(l.path, prev); err != nil {
+		return err
+	}
+	l.file, l.off = nil, 0 // o conteúdo antigo já está na memória
+	return nil
 }
 
 func sanitizeOutcome(o Outcome, now time.Time) Outcome {

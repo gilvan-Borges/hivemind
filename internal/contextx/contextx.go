@@ -11,6 +11,7 @@ package contextx
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -215,34 +216,66 @@ func EstimateRequestTokens(req *model.LLMRequest) int {
 	return (totalBytes + 3) / 4
 }
 
+// estimateArgsBytes returns the size of args rendered as "key:value" text. It
+// only sums lengths: it runs several times per model call over the whole
+// history, so building the text just to measure it was a real cost.
 func estimateArgsBytes(args map[string]any) int {
 	if len(args) == 0 {
 		return 0
 	}
-	var b strings.Builder
-	appendArgValue(&b, args)
-	return b.Len()
+	return argValueBytes(args)
 }
 
-func appendArgValue(b *strings.Builder, v any) {
+func argValueBytes(v any) int {
 	switch t := v.(type) {
+	case nil:
+		return 0
 	case string:
-		b.WriteString(t)
+		return len(t)
 	case map[string]any:
+		n := 0
 		for k, val := range t {
-			b.WriteString(k)
-			b.WriteByte(':')
-			appendArgValue(b, val)
+			n += len(k) + 1 + argValueBytes(val)
 		}
+		return n
 	case []any:
+		n := 0
 		for _, val := range t {
-			appendArgValue(b, val)
+			n += argValueBytes(val)
 		}
-	default:
-		if v != nil {
-			fmt.Fprintf(b, "%v", v)
+		return n
+	case bool:
+		if t {
+			return len("true")
+		}
+		return len("false")
+	case int:
+		return intBytes(int64(t))
+	case int64:
+		return intBytes(t)
+	case float64:
+		// JSON numbers arrive as float64. %v prints whole numbers below 1e6
+		// without an exponent; anything else takes the generic path.
+		if t == math.Trunc(t) && math.Abs(t) < 1e6 && (t != 0 || !math.Signbit(t)) {
+			return intBytes(int64(t))
 		}
 	}
+	var n byteCounter
+	_, _ = fmt.Fprintf(&n, "%v", v)
+	return int(n)
+}
+
+func intBytes(n int64) int {
+	var buf [20]byte
+	return len(strconv.AppendInt(buf[:0], n, 10))
+}
+
+// byteCounter is an io.Writer that keeps only the number of bytes written.
+type byteCounter int
+
+func (c *byteCounter) Write(p []byte) (int, error) {
+	*c += byteCounter(len(p))
+	return len(p), nil
 }
 
 // NewCompactionCallback returns an ADK BeforeModelCallback that trims older,

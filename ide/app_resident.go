@@ -12,11 +12,15 @@ import (
 
 // ExternalSessions lists outside processes by executable name. It does not control them.
 func (a *App) ExternalSessions() ([]extsess.ExternalSession, error) {
-	extsess.OnReject = func(r extsess.Reject) {
-		if a != nil && a.resident != nil {
-			a.resident.NoteDetectorRejected(r.ID, r.Reason, r.Fingerprint)
+	// Uma vez só: reatribuir a variável global a cada consulta era uma corrida
+	// de dados com a leitura feita por outra consulta concorrente.
+	a.rejectHook.Do(func() {
+		extsess.OnReject = func(r extsess.Reject) {
+			if a.resident != nil {
+				a.resident.NoteDetectorRejected(r.ID, r.Reason, r.Fingerprint)
+			}
 		}
-	}
+	})
 	return extsess.List()
 }
 

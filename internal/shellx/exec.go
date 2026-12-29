@@ -304,9 +304,12 @@ func RunDirect(ctx context.Context, dir string, argv []string) (stdout, stderr s
 	if strings.TrimSpace(dir) != "" {
 		cmd.Dir = dir
 	}
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
+	// Mesmo teto do Run, por fluxo: um comando tagarela não pode esgotar a
+	// memória do processo.
+	outBuf := &cappedBuffer{limit: maxCapturedOutput}
+	errBuf := &cappedBuffer{limit: maxCapturedOutput}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
 	err = cmd.Run()
 	exitCode = -1
 	if cmd.ProcessState != nil {

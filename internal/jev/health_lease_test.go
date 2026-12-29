@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,6 +122,14 @@ func TestRecordSpendDebounces(t *testing.T) {
 	hs, path := newTestHealthStore(t)
 	base := time.Now()
 	hs.nowFn = func() time.Time { return base }
+	var tail []func()
+	hs.afterFunc = func(d time.Duration, fn func()) *time.Timer {
+		if d <= 0 || d > recordSpendDebounce {
+			t.Errorf("atraso do flush: %s", d)
+		}
+		tail = append(tail, fn)
+		return time.NewTimer(time.Hour)
+	}
 
 	countWrites := func() int {
 		data, err := os.ReadFile(path)
@@ -138,19 +147,59 @@ func TestRecordSpendDebounces(t *testing.T) {
 		return int(parsed.Providers["or"].DailySpentMicro)
 	}
 
-	for i := 0; i < 10; i++ {
+	// Conta gravações pela identidade do arquivo: cada save troca o inode.
+	writes := 0
+	var last os.FileInfo
+	for i := 0; i < 20; i++ {
 		hs.RecordSpend("or", 100)
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if last == nil || !os.SameFile(last, st) {
+			writes++
+			last = st
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("20 registros no mesmo instante gravaram %d vezes, queria 1", writes)
 	}
 	if got := countWrites(); got != 100 {
-		// First call saves immediately (lastSpendSave starts zero); the next 9
-		// are buffered. The counter on disk must reflect the flushed state.
-		t.Logf("disk after burst: %d", got)
+		t.Fatalf("disk after burst: %d", got)
+	}
+	// Sem nenhuma chamada nova, o resto vai para o disco no fim da janela.
+	if len(tail) != 1 {
+		t.Fatalf("flush pendente armado %d vezes", len(tail))
+	}
+	tail[0]()
+	if got := countWrites(); got != 2000 {
+		t.Fatalf("o resto da rajada não foi gravado: %d", got)
 	}
 	// Advancing past the debounce flushes the pending delta.
-	hs.nowFn = func() time.Time { return base.Add(recordSpendDebounce + time.Second) }
+	hs.nowFn = func() time.Time { return base.Add(2*recordSpendDebounce + time.Second) }
 	hs.RecordSpend("or", 50)
-	if got := countWrites(); got != 1050 {
+	if got := countWrites(); got != 2050 {
 		t.Fatalf("pending spend must flush after the debounce window, got %d", got)
+	}
+}
+
+// O timer de verdade grava o resto sem nenhuma chamada nova.
+func TestRecordSpendTailFlushesByItself(t *testing.T) {
+	hs, path := newTestHealthStore(t)
+	hs.mu.Lock()
+	hs.afterFunc = func(_ time.Duration, fn func()) *time.Timer { return time.AfterFunc(20*time.Millisecond, fn) }
+	hs.mu.Unlock()
+	hs.RecordSpend("or", 100)
+	hs.RecordSpend("or", 7)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if data, err := os.ReadFile(path); err == nil && strings.Contains(string(data), `"dailySpentMicroUsd": 107`) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("o gasto pendente nunca chegou ao disco")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

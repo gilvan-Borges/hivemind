@@ -108,3 +108,27 @@ func TestBrowserExtensionTurnNeverTouchesIDEConversationsOrLanes(t *testing.T) {
 		}
 	}
 }
+
+// O watcher entrega lotes em rajada; cada um acordava os loops (I/O de disco).
+func TestResidentFileEventWakesAreThrottled(t *testing.T) {
+	var notes []string
+	sessions := NewSessionManager(func(ev LaneEvent) {
+		notes = append(notes, ev.Event.Text)
+	})
+	m := NewResidentManager(ResidentManagerOptions{BaseDir: t.TempDir(), Sessions: sessions})
+	t.Cleanup(m.Close)
+	if _, err := m.SetEventTriggers(true); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		m.NoteHostEvent("arquivo")
+	}
+	if len(notes) != 1 {
+		t.Fatalf("20 eventos de arquivo em rajada deveriam acordar 1 vez, acordaram %d", len(notes))
+	}
+	// Outros tipos de evento não são afetados pelo espaçamento de "arquivo".
+	m.NoteHostEvent("lane")
+	if len(notes) != 2 {
+		t.Fatalf("evento 'lane' não deveria ser contido: %v", notes)
+	}
+}

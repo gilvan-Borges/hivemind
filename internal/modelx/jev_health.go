@@ -189,9 +189,59 @@ func ProbeProviderRecovery(ctx context.Context, hs *jev.HealthStore, provider st
 	}
 }
 
+// backgroundQuotaProbeEvery é o intervalo mínimo entre sondas de COTA feitas
+// pelo monitor periódico para provedores saudáveis. A sonda de cota do agy
+// lança o CLI (`agy --print=/usage`, com diretório temporário) e as demais
+// fazem chamadas HTTPS; a cada 60s, com a IDE ociosa ou na bandeja, eram ~1440
+// processos por dia. Circuitos abertos/meio-abertos continuam sondados a cada
+// ciclo, pois ali a recuperação rápida importa.
+const backgroundQuotaProbeEvery = 5 * time.Minute
+
+// quotaTrackedProviders são sondados mesmo com o circuito fechado, para manter
+// a cota restante atualizada no roteamento.
+var quotaTrackedProviders = []string{"agy", "opencode", "typesafe"}
+
+var probeClock struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
 // ProbeAllProvidersHealth refreshes recovery probes for any non-closed or quota-tracked
 // providers (agy, opencode, openrouter, cursor) outside the routing hot path.
+// É a sonda sob demanda (botão/abertura do painel): sempre consulta tudo.
 func ProbeAllProvidersHealth(ctx context.Context, hs *jev.HealthStore, policy jev.Policy) []jev.ProviderHealthView {
+	return probeProvidersHealth(ctx, hs, policy, 0)
+}
+
+// ProbeProvidersHealthBackground é a variante para laços periódicos: circuitos
+// não fechados são sondados sempre; a cota de provedores saudáveis, no máximo a
+// cada backgroundQuotaProbeEvery.
+func ProbeProvidersHealthBackground(ctx context.Context, hs *jev.HealthStore, policy jev.Policy) []jev.ProviderHealthView {
+	return probeProvidersHealth(ctx, hs, policy, backgroundQuotaProbeEvery)
+}
+
+// selectProbeTargets decide quem sondar agora. nonClosed entra sempre; os
+// provedores com cota rastreada e credencial entram se quotaEvery for 0 ou se a
+// última sonda deles tiver ao menos quotaEvery.
+func selectProbeTargets(nonClosed, creds map[string]bool, last map[string]time.Time, now time.Time, quotaEvery time.Duration) map[string]bool {
+	targets := map[string]bool{}
+	for prov, open := range nonClosed {
+		if open {
+			targets[prov] = true
+		}
+	}
+	for _, prov := range quotaTrackedProviders {
+		if !creds[prov] || targets[prov] {
+			continue
+		}
+		if quotaEvery <= 0 || last[prov].IsZero() || now.Sub(last[prov]) >= quotaEvery {
+			targets[prov] = true
+		}
+	}
+	return targets
+}
+
+func probeProvidersHealth(ctx context.Context, hs *jev.HealthStore, policy jev.Policy, quotaEvery time.Duration) []jev.ProviderHealthView {
 	if hs == nil {
 		hs = DefaultJevHealthStore()
 	}
@@ -199,21 +249,22 @@ func ProbeAllProvidersHealth(ctx context.Context, hs *jev.HealthStore, policy je
 	creds := JevCredentialPresenceForContext(ctx)
 	snap := hs.Snapshot(creds, nil)
 
-	targets := map[string]bool{}
+	nonClosed := map[string]bool{}
 	for prov, st := range snap.Circuits {
 		if st.Circuit != "" && st.Circuit != jev.CircuitClosed {
-			targets[prov] = true
+			nonClosed[prov] = true
 		}
 	}
-	if creds["agy"] {
-		targets["agy"] = true
+	now := time.Now()
+	probeClock.mu.Lock()
+	if probeClock.last == nil {
+		probeClock.last = map[string]time.Time{}
 	}
-	if creds["opencode"] {
-		targets["opencode"] = true
+	targets := selectProbeTargets(nonClosed, creds, probeClock.last, now, quotaEvery)
+	for prov := range targets {
+		probeClock.last[prov] = now
 	}
-	if creds["typesafe"] {
-		targets["typesafe"] = true
-	}
+	probeClock.mu.Unlock()
 
 	var wg sync.WaitGroup
 	for prov := range targets {

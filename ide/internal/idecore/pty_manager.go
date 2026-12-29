@@ -2,9 +2,11 @@ package idecore
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // PTYEvent carries live terminal output or exit notification from an interactive PTY session.
@@ -25,20 +27,83 @@ type managedPTY struct {
 	history   []byte
 }
 
+// ptyMaxHistory é quanto do final da saída fica guardado para reidratar o
+// terminal quando a aba é remontada.
+const ptyMaxHistory = 32 * 1024
+
+// ptyReadBuffer é o tamanho de leitura do pump. Sob saída intensa cada leitura
+// traz até esse tanto, então são ~8x menos eventos (marshal JSON + IPC + JS)
+// do que com 4 KiB, sem acrescentar latência quando a saída é esparsa.
+const ptyReadBuffer = 32 * 1024
+
 func (m *managedPTY) appendHistory(chunk []byte) {
-	const maxHist = 32 * 1024
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.history = append(m.history, chunk...)
-	if len(m.history) > maxHist {
-		m.history = append([]byte(nil), m.history[len(m.history)-maxHist:]...)
+	// Compacta só ao dobrar o teto (custo amortizado O(1)). Antes, com o
+	// histórico cheio, CADA leitura alocava e copiava 32 KiB novos.
+	if len(m.history) > 2*ptyMaxHistory {
+		n := copy(m.history, m.history[len(m.history)-ptyMaxHistory:])
+		m.history = m.history[:n]
 	}
 }
 
 func (m *managedPTY) snapshot() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return string(m.history)
+	tail := m.history
+	if len(tail) > ptyMaxHistory {
+		tail = tail[len(tail)-ptyMaxHistory:]
+		// O corte pode cair no meio de um caractere: descarta os bytes de
+		// continuação soltos no início.
+		for i := 0; i < utf8.UTFMax-1 && len(tail) > 0 && !utf8.RuneStart(tail[0]); i++ {
+			tail = tail[1:]
+		}
+	}
+	return string(tail)
+}
+
+// splitIncompleteUTF8 separa de b um eventual caractere UTF-8 incompleto no
+// final (no máximo 3 bytes), que deve ser guardado e prefixado à próxima
+// leitura. Bytes inválidos passam direto: só um prefixo válido e truncado de
+// caractere é retido.
+func splitIncompleteUTF8(b []byte) (complete, rest []byte) {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-(utf8.UTFMax-1); i-- {
+		if !utf8.RuneStart(b[i]) {
+			continue
+		}
+		if !utf8.FullRune(b[i:]) {
+			return b[:i], b[i:]
+		}
+		break
+	}
+	return b, nil
+}
+
+// pumpPTYOutput lê r até o erro e entrega a saída em pedaços que nunca partem
+// um caractere UTF-8 ao meio. Sem isso, um caractere dividido entre duas
+// leituras virava dois fragmentos inválidos, que o encoding/json troca por
+// U+FFFD — acentos, bordas de caixa e emojis apareciam corrompidos sob saída
+// intensa.
+func pumpPTYOutput(r io.Reader, emit func(chunk []byte)) {
+	buf := make([]byte, (utf8.UTFMax-1)+ptyReadBuffer)
+	carry := 0
+	for {
+		n, err := r.Read(buf[carry:])
+		if n > 0 {
+			complete, rest := splitIncompleteUTF8(buf[:carry+n])
+			if len(complete) > 0 {
+				emit(complete)
+			}
+			carry = copy(buf, rest)
+		}
+		if err != nil {
+			if carry > 0 {
+				emit(buf[:carry]) // resto truncado: entrega como veio.
+			}
+			return
+		}
+	}
 }
 
 // PTYManager owns persistent interactive PTY sessions keyed by termID (typically workspace path).
@@ -114,25 +179,16 @@ func (m *PTYManager) StartWithEnv(termID, workspace string, cols, rows int, extr
 }
 
 func (m *PTYManager) pump(key string, mp *managedPTY) {
-	buf := make([]byte, 4096)
-	for {
-		n, err := mp.sess.Read(buf)
-		if n > 0 {
-			chunk := make([]byte, n)
-			copy(chunk, buf[:n])
-			mp.appendHistory(chunk)
-			if m.OnEvent != nil {
-				m.OnEvent(PTYEvent{
-					TermID:    mp.id,
-					Workspace: mp.workspace,
-					Data:      string(chunk),
-				})
-			}
+	pumpPTYOutput(mp.sess, func(chunk []byte) {
+		mp.appendHistory(chunk)
+		if m.OnEvent != nil {
+			m.OnEvent(PTYEvent{
+				TermID:    mp.id,
+				Workspace: mp.workspace,
+				Data:      string(chunk),
+			})
 		}
-		if err != nil {
-			break
-		}
-	}
+	})
 
 	exitCode := mp.sess.Wait()
 	_ = mp.sess.Close()

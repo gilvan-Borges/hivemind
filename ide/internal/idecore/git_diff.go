@@ -129,6 +129,16 @@ func splitGitPathPair(s string) (first, second string, ok bool) {
 	return a, b, true
 }
 
+// Orçamento do conteúdo de arquivos novos (não rastreados) embutido no diff.
+// Sem ele, uma pasta nova ainda não ignorada (código gerado, dependência
+// vendorizada, dataset) virava um DiffLine por linha de milhares de arquivos —
+// centenas de MB em structs Go, depois serializados em JSON pelo IPC do Wails a
+// cada atualização do painel de alterações.
+const (
+	maxUntrackedInlineFiles = 300
+	maxUntrackedInlineBytes = 4 << 20
+)
+
 // WorkspaceDiff returns parsed unified diffs (staged, unstaged, and untracked new files) for workspace.
 func WorkspaceDiff(ctx context.Context, workspaceDir string) ([]FileDiff, error) {
 	g := gitx.Local{}
@@ -150,6 +160,7 @@ func WorkspaceDiff(ctx context.Context, workspaceDir string) ([]FileDiff, error)
 	}
 
 	if untrackedRaw, uErr := runGit(ctx, workspaceDir, "ls-files", "--others", "--exclude-standard"); uErr == nil {
+		inlineFiles, inlineBytes := 0, int64(0)
 		for _, line := range strings.Split(strings.ReplaceAll(untrackedRaw, "\r\n", "\n"), "\n") {
 			rel := gitx.UnquotePath(strings.TrimSpace(line))
 			if rel == "" || seen[rel] || rel == ".hivemind" || strings.HasPrefix(rel, ".hivemind/") {
@@ -163,11 +174,20 @@ func WorkspaceDiff(ctx context.Context, workspaceDir string) ([]FileDiff, error)
 			if statErr != nil || info.IsDir() || info.Size() > 512*1024 {
 				continue
 			}
-			data, rdErr := os.ReadFile(full)
-			if rdErr != nil {
-				continue
+			var fd FileDiff
+			if inlineFiles >= maxUntrackedInlineFiles || inlineBytes+info.Size() > maxUntrackedInlineBytes {
+				// Orçamento esgotado: o arquivo continua na lista (dá para
+				// abrir/preparar), mas sem o conteúdo linha a linha.
+				fd = buildUntrackedFileStub(rel)
+			} else {
+				data, rdErr := os.ReadFile(full)
+				if rdErr != nil {
+					continue
+				}
+				inlineFiles++
+				inlineBytes += int64(len(data))
+				fd = buildUntrackedFileDiff(rel, data)
 			}
-			fd := buildUntrackedFileDiff(rel, data)
 			fd.Status = "U"
 			diffs = append(diffs, fd)
 			seen[rel] = true
@@ -250,6 +270,20 @@ func StageWorkspaceFile(ctx context.Context, workspaceDir, relPath string, stage
 	}
 	_, err := runGit(ctx, workspaceDir, "rm", "--cached", "--", gitx.LiteralPathspec(relClean))
 	return err
+}
+
+// buildUntrackedFileStub descreve um arquivo novo sem embutir o conteúdo.
+func buildUntrackedFileStub(relSlash string) FileDiff {
+	return FileDiff{
+		Path: relSlash,
+		Lines: []DiffLine{
+			{Kind: DiffHeader, Text: fmt.Sprintf("diff --git a/%s b/%s", relSlash, relSlash)},
+			{Kind: DiffHeader, Text: "new file mode 100644"},
+			{Kind: DiffHeader, Text: "--- /dev/null"},
+			{Kind: DiffHeader, Text: "+++ b/" + relSlash},
+			{Kind: DiffContext, Text: "(arquivo novo; conteúdo omitido — há arquivos novos demais para exibir todos)"},
+		},
+	}
 }
 
 func buildUntrackedFileDiff(relSlash string, data []byte) FileDiff {
