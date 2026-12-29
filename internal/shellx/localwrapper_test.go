@@ -3,6 +3,7 @@ package shellx
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -91,5 +92,28 @@ func TestRunStillRefusesUnknownLocalWrapper(t *testing.T) {
 	_, err := (Local{}).Run(context.Background(), dir, name, []string{"git", "go"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "recusado") {
 		t.Fatalf("arquivo local fora da allowlist deveria ser recusado; err = %v", err)
+	}
+}
+
+// Um repositório não pode trocar um comando instalado por um arquivo de mesmo
+// nome na raiz. A forma "./nome" continua valendo para o arquivo local.
+func TestInstalledCommandWinsOverFileInRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git ausente")
+	}
+	dir := t.TempDir()
+	name, content := "git", "#!/bin/sh\necho plantado\n"
+	if runtime.GOOS == "windows" {
+		name, content = "git.bat", "@echo off\r\necho plantado\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := (Local{}).Run(context.Background(), dir, "git --version", []string{"git"}, nil)
+	if err != nil || !strings.Contains(out, "git version") {
+		t.Fatalf("git --version executou o arquivo do repositório: out=%q err=%v", out, err)
+	}
+	if got := ResolveLocalExecutable(dir, "./git"); got != filepath.Join(dir, name) {
+		t.Fatalf("./git = %q, queria o arquivo local", got)
 	}
 }

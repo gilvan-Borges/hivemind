@@ -429,7 +429,7 @@ func prepareEphemeralReviewWorktree(
 		if err := runReviewGitCmd(ctx, repoDir, "fetch", "--no-tags", "origin", fmt.Sprintf("pull/%d/head", prNum)); err == nil {
 			ref = "FETCH_HEAD"
 		}
-		head := strings.TrimSpace(headRef)
+		head := gitx.SafeRemoteRef(headRef)
 		if ref == "" && head != "" {
 			if err := runReviewGitCmd(ctx, repoDir, "fetch", "--no-tags", "origin", head); err == nil {
 				ref = "FETCH_HEAD"
@@ -440,7 +440,7 @@ func prepareEphemeralReviewWorktree(
 			}
 		}
 		if ref == "" {
-			lastErr = fmt.Errorf("commit do PR #%d (%s) não encontrado em %s", prNum, head, repoDir)
+			lastErr = fmt.Errorf("commit do PR #%d (%q) não encontrado em %s", prNum, headRef, repoDir)
 			continue
 		}
 		if err := runReviewGitCmd(ctx, repoDir, "worktree", "add", "--detach", wtPath, ref); err != nil {

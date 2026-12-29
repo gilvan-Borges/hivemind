@@ -236,8 +236,7 @@ func PrepareEphemeralPRWorktree(ctx context.Context, workspaceDir string, pr Pro
 			ref = "FETCH_HEAD"
 		}
 	}
-	if ref == "" && strings.TrimSpace(pr.HeadRef) != "" {
-		head := strings.TrimSpace(pr.HeadRef)
+	if head := gitx.SafeRemoteRef(pr.HeadRef); ref == "" && head != "" {
 		if _, err := runGit(ctx, repoDir, "fetch", "--no-tags", "origin", head); err == nil {
 			ref = "FETCH_HEAD"
 		} else if _, err := runGit(ctx, repoDir, "rev-parse", "--verify", "origin/"+head); err == nil {
@@ -247,7 +246,7 @@ func PrepareEphemeralPRWorktree(ctx context.Context, workspaceDir string, pr Pro
 		}
 	}
 	if ref == "" {
-		return "", func() {}, fmt.Errorf("não foi possível obter o commit do PR #%d (%s)", pr.Number, pr.HeadRef)
+		return "", func() {}, fmt.Errorf("não foi possível obter o commit do PR #%d (%q)", pr.Number, pr.HeadRef)
 	}
 
 	if _, err := runGit(ctx, repoDir, "worktree", "add", "--detach", wtPath, ref); err != nil {
