@@ -38,14 +38,28 @@ func newConn(ws *websocket.Conn, role, accountID, deviceID, sessionID string) *c
 }
 
 // Close unblocks the writer. It is safe to call more than once.
+//
+// O handshake de fechamento do WebSocket pode levar até 10 s com um par
+// travado, e Close é chamado com o lock da lane na mão: por isso ele roda em
+// goroutine própria. A partir do retorno a conexão já não recebe nem encaminha
+// quadros (closed está fechado); só o socket termina de fechar depois.
 func (c *clientConn) Close() {
 	if c == nil {
 		return
 	}
 	c.once.Do(func() {
 		close(c.closed)
-		_ = c.ws.Close(websocket.StatusGoingAway, "")
+		go func() { _ = c.ws.Close(websocket.StatusGoingAway, "") }()
 	})
+}
+
+func (c *clientConn) isClosed() bool {
+	select {
+	case <-c.closed:
+		return true
+	default:
+		return false
+	}
 }
 
 type lane struct {

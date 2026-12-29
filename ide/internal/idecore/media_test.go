@@ -41,3 +41,34 @@ func TestReadLocalMediaDataURI(t *testing.T) {
 		t.Fatal("deveria recusar caminho fora dos diretórios permitidos")
 	}
 }
+
+// Regressão: no Windows o caminho passava por `cmd /c start`, que interpreta
+// metacaracteres de shell em nomes de arquivo sem espaços.
+func TestLocalOpenCommandNeverUsesAShell(t *testing.T) {
+	hostile := `C:\acme\relatorio&calc&.pdf`
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		name, args := localOpenCommand(goos, hostile)
+		low := strings.ToLower(name)
+		if low == "cmd" || low == "cmd.exe" || low == "sh" || strings.Contains(low, "powershell") {
+			t.Fatalf("%s: abertura não pode passar por shell (%s)", goos, name)
+		}
+		if len(args) == 0 || args[len(args)-1] != hostile {
+			t.Fatalf("%s: o caminho deve ser o último argumento, intacto; args=%q", goos, args)
+		}
+	}
+}
+
+func TestOpenLocalFileRejectsExecutableTypes(t *testing.T) {
+	ws := t.TempDir()
+	for _, name := range []string{"run.bat", "payload.js", "tool.exe", "atalho.lnk", "page.hta", "script.vbs", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(ws, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := OpenLocalFile(ws, name); err == nil {
+			t.Fatalf("OpenLocalFile deveria recusar %s", name)
+		}
+	}
+	if !isOpenableLocalExt(filepath.Join(ws, "Relatorio.PDF")) {
+		t.Fatal("PDF deveria continuar permitido (extensão sem diferenciar maiúsculas)")
+	}
+}

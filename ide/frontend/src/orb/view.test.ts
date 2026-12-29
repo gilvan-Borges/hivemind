@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   orbChatDomStrategy,
+  orbCollapsedRenderKey,
   orbPendingApprovals,
   orbResidentMessages,
   orbRiskBadge,
@@ -172,5 +173,39 @@ describe("Orb window CSS cascade", () => {
 
     const orbAppBlock = css.match(/body\.is-orb-mode\s+#app\s*\{[^}]*\}/);
     expect(orbAppBlock?.[0]).toContain("background: transparent !important;");
+  });
+});
+
+describe("orbCollapsedRenderKey (mascote recolhido)", () => {
+  const cfg = { mascot: "hivebee", beeTheme: "honey", strikerPalette: "obsidian", strikerVisor: false } as const;
+  const snapshot = (over: Record<string, unknown> = {}) => ({
+    mood: "idle",
+    pendingCount: 0,
+    items: [],
+    ideVisible: true,
+    ...over,
+  });
+
+  it("snapshots que só mudam a conversa do Agent Hive mantêm a mesma assinatura", () => {
+    const a = orbCollapsedRenderKey(snapshot({ resident: resident({ running: true }) }), cfg);
+    const b = orbCollapsedRenderKey(
+      snapshot({ resident: resident({ running: true, messages: [{ id: "m1", kind: "chief", text: "token a token" }] }), updatedAt: "2026-11-20T20:00:01Z" }),
+      cfg,
+    );
+    expect(a).toBe(b);
+  });
+
+  it("muda com humor, contador de pendências e configuração do mascote", () => {
+    const base = orbCollapsedRenderKey(snapshot(), cfg);
+    expect(orbCollapsedRenderKey(snapshot({ mood: "working" }), cfg)).not.toBe(base);
+    expect(orbCollapsedRenderKey(snapshot({ pendingCount: 2 }), cfg)).not.toBe(base);
+    expect(orbCollapsedRenderKey(snapshot({ items: [{ id: "n1", title: "PROJ-123", mood: "notify" }] }), cfg)).not.toBe(base);
+    expect(orbCollapsedRenderKey(snapshot(), { ...cfg, mascot: "hivestriker" })).not.toBe(base);
+    expect(orbCollapsedRenderKey(snapshot(), { ...cfg, beeTheme: "gold" })).not.toBe(base);
+    expect(orbCollapsedRenderKey(snapshot(), { ...cfg, strikerVisor: true })).not.toBe(base);
+  });
+
+  it("humor vazio equivale a idle", () => {
+    expect(orbCollapsedRenderKey(snapshot({ mood: "" }), cfg)).toBe(orbCollapsedRenderKey(snapshot(), cfg));
   });
 });

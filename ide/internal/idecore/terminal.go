@@ -54,9 +54,12 @@ func RunWorkspaceCommandStream(ctx context.Context, workspace, command string, o
 	cmd.Dir = absRoot
 
 	if onChunk == nil {
-		var buf bytes.Buffer
-		cmd.Stdout = &buf
-		cmd.Stderr = &buf
+		// Teto na captura: antes a saída inteira ficava em memória e só era
+		// truncada para 64 KB depois de o processo sair — um `go vet ./...` ou
+		// suíte de testes tagarela podia reter centenas de MB por até 3 min.
+		buf := &headBuffer{limit: 64*1024 + 16}
+		cmd.Stdout = buf
+		cmd.Stderr = buf
 
 		runErr := cmd.Run()
 		elapsed := time.Since(start).Milliseconds()
@@ -124,6 +127,34 @@ func RunWorkspaceCommandStream(ctx context.Context, workspace, command string, o
 		ExitCode:   exitCode,
 		DurationMs: elapsed,
 	}, nil
+}
+
+// headBuffer guarda só os primeiros limit bytes escritos e descarta o resto,
+// sempre aceitando a escrita para o processo filho não bloquear no pipe.
+// É seguro para uso concorrente (stdout e stderr compartilham o mesmo buffer).
+type headBuffer struct {
+	mu    sync.Mutex
+	limit int
+	buf   bytes.Buffer
+}
+
+func (h *headBuffer) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if room := h.limit - h.buf.Len(); room > 0 {
+		if len(p) > room {
+			h.buf.Write(p[:room])
+		} else {
+			h.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (h *headBuffer) String() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.buf.String()
 }
 
 func resolveExitCode(runErr error) int {

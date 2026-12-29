@@ -24,6 +24,10 @@ type FileChangeEvent struct {
 
 const (
 	watchDebounce = 250 * time.Millisecond
+	// watchMaxWait limita o adiamento do debounce: sob escrita contínua (log,
+	// build, agente gravando sem pausa de 250ms) o lote ainda sai a cada ~1s em
+	// vez de nunca sair.
+	watchMaxWait  = time.Second
 	watchMaxBatch = 400
 	watchMaxDirs  = 4000
 )
@@ -43,7 +47,9 @@ type FileWatcher struct {
 	once     sync.Once
 	mu       sync.Mutex
 	pend     map[string]bool
+	overflow bool // pend passou de watchMaxBatch: o lote vira "workspace inteiro".
 	gitDirty bool
+	watched  int // diretórios com watch registrado (teto global watchMaxDirs).
 }
 
 // NewFileWatcher constructs a watcher for root. Call Start to begin.
@@ -117,8 +123,21 @@ func (fw *FileWatcher) Close() {
 }
 
 func (fw *FileWatcher) loop() {
-	flush := time.NewTimer(watchDebounce)
+	// O timer só fica armado enquanto há algo pendente: um projeto ocioso não
+	// acorda goroutine nenhuma (antes eram 4 despertares/s por projeto aberto,
+	// para sempre, mesmo com a janela na bandeja).
+	flush := time.NewTimer(time.Hour)
+	stopTimer := func() {
+		if !flush.Stop() {
+			select {
+			case <-flush.C:
+			default:
+			}
+		}
+	}
+	stopTimer()
 	defer flush.Stop()
+	var firstPending time.Time // início do lote corrente; zero = nada pendente.
 	for {
 		fw.mu.Lock()
 		w := fw.w
@@ -133,18 +152,18 @@ func (fw *FileWatcher) loop() {
 			if !ok {
 				return
 			}
-			fw.handle(ev)
-			if !flush.Stop() {
-				// drain a pending tick so the next Reset starts a fresh window.
-				select {
-				case <-flush.C:
-				default:
-				}
+			if !fw.handle(ev) {
+				continue // evento ignorado: não adia nem arma o flush.
 			}
-			flush.Reset(watchDebounce)
+			now := time.Now()
+			if firstPending.IsZero() {
+				firstPending = now
+			}
+			stopTimer()
+			flush.Reset(nextFlushDelay(firstPending, now))
 		case <-flush.C:
+			firstPending = time.Time{}
 			fw.emitFlush()
-			flush.Reset(watchDebounce)
 		case err, ok := <-w.Errors:
 			if !ok {
 				return
@@ -154,20 +173,34 @@ func (fw *FileWatcher) loop() {
 	}
 }
 
-func (fw *FileWatcher) handle(ev fsnotify.Event) {
+// nextFlushDelay devolve quanto esperar pelo próximo flush: o debounce normal,
+// encurtado para que o lote iniciado em firstPending nunca passe de watchMaxWait.
+func nextFlushDelay(firstPending, now time.Time) time.Duration {
+	wait := watchDebounce
+	if left := firstPending.Add(watchMaxWait).Sub(now); left < wait {
+		wait = left
+	}
+	if wait < 0 {
+		wait = 0
+	}
+	return wait
+}
+
+// handle registra o evento no lote pendente e informa se algo ficou pendente.
+func (fw *FileWatcher) handle(ev fsnotify.Event) bool {
 	rel, err := filepath.Rel(fw.root, ev.Name)
 	if err != nil {
-		return
+		return false
 	}
 	rel = filepath.ToSlash(rel)
 	if rel == "." {
-		return
+		return false
 	}
 	if isWatchedGitStateRel(rel) {
 		fw.mu.Lock()
 		fw.gitDirty = true
 		fw.mu.Unlock()
-		return
+		return true
 	}
 	if (rel == ".git" || strings.HasSuffix(rel, "/.git")) && ev.Has(fsnotify.Create) {
 		if info, sErr := os.Stat(ev.Name); sErr == nil && info.IsDir() {
@@ -178,11 +211,12 @@ func (fw *FileWatcher) handle(ev fsnotify.Event) {
 			if w != nil {
 				_ = w.Add(ev.Name)
 			}
+			return true
 		}
-		return
+		return false
 	}
 	if isIgnoredRelPath(rel) {
-		return
+		return false
 	}
 	if ev.Has(fsnotify.Create) {
 		if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
@@ -190,32 +224,50 @@ func (fw *FileWatcher) handle(ev fsnotify.Event) {
 		}
 	}
 	fw.mu.Lock()
-	fw.pend[rel] = true
+	fw.notePendingLocked(rel)
 	fw.mu.Unlock()
+	return true
+}
+
+// notePendingLocked acrescenta rel ao lote. Passado o teto, para de guardar
+// caminhos (o receptor trata Overflow como "workspace inteiro mudou"), então
+// uma rajada longa não faz o mapa crescer sem limite.
+func (fw *FileWatcher) notePendingLocked(rel string) {
+	if fw.overflow {
+		return
+	}
+	if len(fw.pend) >= watchMaxBatch && !fw.pend[rel] {
+		fw.overflow = true
+		fw.pend = make(map[string]bool)
+		return
+	}
+	fw.pend[rel] = true
 }
 
 // emitFlush drains the pending batch into one FileChangeEvent. Called from a
 // timer flush by the loop; exported for tests.
 func (fw *FileWatcher) emitFlush() {
 	fw.mu.Lock()
-	if len(fw.pend) == 0 && !fw.gitDirty {
+	if len(fw.pend) == 0 && !fw.gitDirty && !fw.overflow {
 		fw.mu.Unlock()
 		return
 	}
-	changed := make([]string, 0, len(fw.pend))
-	overflow := false
-	for rel := range fw.pend {
-		changed = append(changed, rel)
+	overflow := fw.overflow
+	var changed []string
+	if !overflow {
+		changed = make([]string, 0, len(fw.pend))
+		for rel := range fw.pend {
+			changed = append(changed, rel)
+		}
 	}
 	gitChanged := fw.gitDirty
-	fw.pend = make(map[string]bool)
+	if len(fw.pend) > 0 {
+		fw.pend = make(map[string]bool)
+	}
+	fw.overflow = false
 	fw.gitDirty = false
 	fw.mu.Unlock()
 
-	if len(changed) > watchMaxBatch {
-		overflow = true
-		changed = nil
-	}
 	sort.Strings(changed)
 	fw.onChange(FileChangeEvent{
 		Root:       fw.root,
@@ -289,7 +341,6 @@ func isWatchedGitStateRel(rel string) bool {
 }
 
 func (fw *FileWatcher) watchTree(dir string) error {
-	watched := 0
 	return filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -307,19 +358,31 @@ func (fw *FileWatcher) watchTree(dir string) error {
 				return filepath.SkipDir
 			}
 		}
-		if watched >= watchMaxDirs {
-			return filepath.SkipAll
-		}
 		fw.mu.Lock()
 		w := fw.w
+		full := fw.watched >= watchMaxDirs
 		fw.mu.Unlock()
 		if w == nil {
 			return filepath.SkipAll
 		}
+		if full {
+			// O contador não decresce quando diretórios somem (o SO remove o
+			// watch sozinho), então antes de desistir reconta o que está de fato
+			// registrado.
+			live := len(w.WatchList())
+			fw.mu.Lock()
+			fw.watched = live
+			fw.mu.Unlock()
+			if live >= watchMaxDirs {
+				return filepath.SkipAll
+			}
+		}
 		if err := w.Add(path); err != nil {
 			return nil // unreadable or already removed; keep walking
 		}
-		watched++
+		fw.mu.Lock()
+		fw.watched++
+		fw.mu.Unlock()
 		return nil
 	})
 }

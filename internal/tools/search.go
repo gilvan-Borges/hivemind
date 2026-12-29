@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
@@ -21,12 +24,12 @@ import (
 )
 
 const (
-	searchMaxFileBytes    = 512 * 1024
-	searchMaxFilesScanned = 20000
-	searchMaxLineBytes    = 200
-	searchMaxOutputBytes  = 24 * 1024
-	searchDefaultResults  = 50
-	searchHardMaxResults  = 120
+	searchMaxFileBytes      = 512 * 1024
+	searchMaxFilesScanned   = 20000
+	searchMaxLineBytes      = 200
+	searchMaxOutputBytes    = 24 * 1024
+	searchDefaultResults    = 50
+	searchHardMaxResults    = 120
 	searchMaxMatchesPerFile = 25
 
 	findDefaultResults = 60
@@ -261,25 +264,31 @@ func scanFileForQuery(fullPath, relSlash string, re *regexp.Regexp, needle strin
 		return nil, err
 	}
 
+	scratch := searchScratchPool.Get().(*searchScratch)
+	defer searchScratchPool.Put(scratch)
+	scratch.needle = append(scratch.needle[:0], needle...)
+
 	var out []string
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), searchMaxFileBytes+1024)
+	scanner.Buffer(scratch.scan[:0], searchMaxFileBytes+1024)
 	lineNo := 0
 	for scanner.Scan() {
 		lineNo++
-		line := scanner.Text()
+		// Compara sobre os bytes do scanner; só a linha que casa vira string.
+		raw := scanner.Bytes()
 		matched := false
 		if re != nil {
-			matched = re.MatchString(line)
+			matched = re.Match(raw)
 		} else if caseSensitive {
-			matched = strings.Contains(line, needle)
+			matched = bytes.Contains(raw, scratch.needle)
 		} else {
-			matched = strings.Contains(strings.ToLower(line), needle)
+			scratch.lower = appendLower(scratch.lower[:0], raw)
+			matched = bytes.Contains(scratch.lower, scratch.needle)
 		}
 		if !matched {
 			continue
 		}
-		trimmed := strings.TrimSpace(line)
+		trimmed := strings.TrimSpace(string(raw))
 		trimmed = strx.TruncateBytes(trimmed, searchMaxLineBytes, "…")
 		out = append(out, fmt.Sprintf("%s:%d: %s", relSlash, lineNo, trimmed))
 		if len(out) >= remaining {
@@ -287,6 +296,47 @@ func scanFileForQuery(fullPath, relSlash string, re *regexp.Regexp, needle strin
 		}
 	}
 	return out, nil
+}
+
+// searchScratch são os buffers de uma varredura de arquivo, reaproveitados
+// entre arquivos: o buffer inicial do scanner, a linha em minúsculas e a
+// agulha em bytes.
+type searchScratch struct {
+	scan   []byte
+	lower  []byte
+	needle []byte
+}
+
+var searchScratchPool = sync.Pool{New: func() any {
+	return &searchScratch{scan: make([]byte, 0, 64*1024)}
+}}
+
+// appendLower acrescenta a dst a versão em minúsculas de line, com exatamente
+// os bytes que strings.ToLower(string(line)) produz (inclusive U+FFFD no lugar
+// de UTF-8 inválido), sem alocar uma string por linha.
+func appendLower(dst, line []byte) []byte {
+	ascii := true
+	for _, c := range line {
+		if c >= utf8.RuneSelf {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		for _, c := range line {
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			dst = append(dst, c)
+		}
+		return dst
+	}
+	for len(line) > 0 {
+		r, size := utf8.DecodeRune(line)
+		line = line[size:]
+		dst = utf8.AppendRune(dst, unicode.ToLower(r))
+	}
+	return dst
 }
 
 func runFindFiles(ctx interface{ Done() <-chan struct{} }, root string, args findFilesArgs) (string, error) {

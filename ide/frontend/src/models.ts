@@ -368,45 +368,106 @@ export function renderModelPickerPairHtml(opts: {
   `;
 }
 
+// Catálogos remotos (Cursor CLI / OpenRouter): carga única com single-flight.
+// O Go sobe um subprocesso do CLI a cada ListCursorModels, então o bind dos
+// selects (que roda a cada re-render) NUNCA pode disparar a carga de novo.
+// Só uma ação explícita do usuário (trocar o provedor no select) força refresh.
+const CATALOG_RETRY_COOLDOWN_MS = 60_000;
+
+interface CatalogSlot {
+  loaded: boolean;
+  inflight: Promise<boolean> | null;
+  failedAt: number;
+}
+
+const cursorCatalog: CatalogSlot = { loaded: false, inflight: null, failedAt: 0 };
+const openRouterCatalog: CatalogSlot = { loaded: false, inflight: null, failedAt: 0 };
+
+// fetcher devolve true quando o resultado é definitivo; false (ex.: CLI ainda
+// sem chave, só "auto") deixa uma nova tentativa para depois do cooldown.
+function runCatalogLoad(slot: CatalogSlot, force: boolean, fetcher: () => Promise<boolean>): Promise<boolean> {
+  if (slot.inflight) return slot.inflight;
+  if (!force) {
+    if (slot.loaded) return Promise.resolve(false);
+    if (slot.failedAt && Date.now() - slot.failedAt < CATALOG_RETRY_COOLDOWN_MS) return Promise.resolve(false);
+  }
+  const run = (async () => {
+    try {
+      const conclusive = await fetcher();
+      slot.loaded = conclusive;
+      slot.failedAt = conclusive ? 0 : Date.now();
+      return true;
+    } catch {
+      slot.failedAt = Date.now();
+      return false; // mantém a lista resumida de fallback
+    } finally {
+      slot.inflight = null;
+    }
+  })();
+  slot.inflight = run;
+  return run;
+}
+
+/**
+ * Carrega o catálogo do Cursor CLI no máximo uma vez (ou de novo com force).
+ * Resolve true apenas quando esta chamada (ou a carga em voo) atualizou o estado.
+ */
+export function ensureCursorCatalog(force = false): Promise<boolean> {
+  const backend = api();
+  if (!backend?.ListCursorModels) return Promise.resolve(false);
+  return runCatalogLoad(cursorCatalog, force, async () => {
+    const listed = (await backend.ListCursorModels!()) || [];
+    state.cursorModels = listed.map((m) => m.slug).filter((slug) => slug && slug.toLowerCase() !== "auto");
+    if (backend.CursorCLIStatus) state.cursorCLI = await backend.CursorCLIStatus();
+    if (state.cursorCLI && !state.cursorCLI.found) {
+      setStatus(state.cursorCLI.detail);
+    }
+    return state.cursorModels.length > 0;
+  });
+}
+
+/** Carrega o catálogo completo do OpenRouter no máximo uma vez (ou de novo com force). */
+export function ensureOpenRouterCatalog(force = false): Promise<boolean> {
+  const backend = api();
+  if (!backend?.ListOpenRouterModels) return Promise.resolve(false);
+  if (!force && state.openRouterModels.length > 0) return Promise.resolve(false);
+  return runCatalogLoad(openRouterCatalog, force, async () => {
+    state.openRouterModels = (await backend.ListOpenRouterModels!()) || [];
+    return state.openRouterModels.length > 0;
+  });
+}
+
+/** Zera o cache dos catálogos (testes). */
+export function resetModelCatalogCacheForTests(): void {
+  for (const slot of [cursorCatalog, openRouterCatalog]) {
+    slot.loaded = false;
+    slot.inflight = null;
+    slot.failedAt = 0;
+  }
+}
+
+function rebuildModelSelect(modelSel: HTMLSelectElement, provider: ModelProviderId, fallbackCurrent: string) {
+  // O select pode ter sido substituído por um re-render enquanto o catálogo carregava.
+  if (modelSel.isConnected === false) return;
+  const current = modelSel.value;
+  modelSel.innerHTML = buildModelOptionsForProviderHtml(provider, current || fallbackCurrent);
+  if (current && Array.from(modelSel.options).some((o) => o.value === current)) {
+    modelSel.value = current;
+  }
+}
+
 export function bindModelPickerPairs(
   container: ParentNode | null,
   onModelChange?: (modelSelect: HTMLSelectElement, newValue: string) => void
 ) {
   if (!container) return;
-  const loadOpenRouterCatalog = async (modelSel: HTMLSelectElement) => {
-    const backend = api();
-    if (!backend?.ListOpenRouterModels) return;
-    if (state.openRouterModels.length === 0) {
-      try {
-        state.openRouterModels = (await backend.ListOpenRouterModels()) || [];
-      } catch {
-        return; // mantém a lista resumida de fallback
-      }
-    }
-    const current = modelSel.value;
-    modelSel.innerHTML = buildModelOptionsForProviderHtml("openrouter", current || "");
-    if (current && Array.from(modelSel.options).some((o) => o.value === current)) {
-      modelSel.value = current;
-    }
+  // As opções já renderizadas saem de state.cursorModels/openRouterModels; só
+  // há o que reconstruir quando ESTA chamada trouxe um catálogo novo.
+  const loadOpenRouterCatalog = async (modelSel: HTMLSelectElement, force: boolean) => {
+    if (await ensureOpenRouterCatalog(force)) rebuildModelSelect(modelSel, "openrouter", "");
   };
-  const loadCursorCatalog = async (modelSel: HTMLSelectElement) => {
-    const backend = api();
-    if (!backend?.ListCursorModels) return;
-    try {
-      const listed = (await backend.ListCursorModels()) || [];
-      state.cursorModels = listed.map((m) => m.slug).filter((slug) => slug && slug.toLowerCase() !== "auto");
-      if (backend.CursorCLIStatus) state.cursorCLI = await backend.CursorCLIStatus();
-    } catch {
-      return;
-    }
-    const current = modelSel.value;
-    modelSel.innerHTML = buildModelOptionsForProviderHtml("cursor", current || "cursor:auto");
-    if (current && Array.from(modelSel.options).some((o) => o.value === current)) {
-      modelSel.value = current;
-    }
-    if (state.cursorCLI && !state.cursorCLI.found) {
-      setStatus(state.cursorCLI.detail);
-    }
+  const loadCursorCatalog = async (modelSel: HTMLSelectElement, force: boolean) => {
+    if (await ensureCursorCatalog(force)) rebuildModelSelect(modelSel, "cursor", "cursor:auto");
   };
   container.querySelectorAll<HTMLSelectElement>("[data-mp-provider]").forEach((provSel) => {
     provSel.addEventListener("change", () => {
@@ -416,8 +477,9 @@ export function bindModelPickerPairs(
       const provId = provSel.value as ModelProviderId;
       modelSel.innerHTML = buildModelOptionsForProviderHtml(provId, "");
       modelSel.disabled = provId === "default" || provSel.disabled;
-      if (provId === "openrouter") void loadOpenRouterCatalog(modelSel);
-      if (provId === "cursor") void loadCursorCatalog(modelSel);
+      // Troca explícita de provedor pelo usuário: única via que força o refresh.
+      if (provId === "openrouter") void loadOpenRouterCatalog(modelSel, false);
+      if (provId === "cursor") void loadCursorCatalog(modelSel, true);
       if (onModelChange) {
         onModelChange(modelSel, modelSel.value);
       }
@@ -425,12 +487,12 @@ export function bindModelPickerPairs(
     if (provSel.value === "cursor") {
       const key = provSel.dataset.mpProvider!;
       const modelSel = container.querySelector<HTMLSelectElement>(`[data-mp-model="${CSS.escape(key)}"]`);
-      if (modelSel) void loadCursorCatalog(modelSel);
+      if (modelSel) void loadCursorCatalog(modelSel, false);
     }
     if (provSel.value === "openrouter") {
       const key = provSel.dataset.mpProvider!;
       const modelSel = container.querySelector<HTMLSelectElement>(`[data-mp-model="${CSS.escape(key)}"]`);
-      if (modelSel) void loadOpenRouterCatalog(modelSel);
+      if (modelSel) void loadOpenRouterCatalog(modelSel, false);
     }
   });
   if (onModelChange) {
