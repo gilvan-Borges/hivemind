@@ -43,3 +43,8 @@ func ConfigureContext(cmd *exec.Cmd) {
 	}
 	cmd.WaitDelay = 3 * time.Second
 }
+
+// KillGroup é no-op no Windows: a árvore é encerrada por taskkill /T no
+// cancelamento do contexto (ConfigureContext), enquanto o processo pai ainda
+// existe; depois que ele sai não há como enumerar os descendentes por PID.
+func KillGroup(_ *exec.Cmd) {}

@@ -275,6 +275,30 @@ export function disposeLanePTY(laneId: string): void {
   void api()?.ClosePTY?.(key)?.catch(() => {});
 }
 
+/**
+ * Libera o xterm (scrollback + DOM) do terminal do workspace de uma aba de
+ * projeto fechada. O chamador garante que nenhuma outra aba usa o mesmo root.
+ */
+export function disposeWorkspaceTerminal(root: string): void {
+  const key = normalizePathKey(root);
+  if (!key) return;
+  const inst = xtermSessions.get(key);
+  if (!inst) return;
+  if (activeObservedKey === key) {
+    resizeObserver?.disconnect();
+    activeObservedKey = "";
+  }
+  inst.laneObserver?.disconnect();
+  try {
+    inst.term.dispose();
+  } catch {
+    // ignore dispose race
+  }
+  inst.container.remove();
+  xtermSessions.delete(key);
+  void api()?.ClosePTY?.(key)?.catch(() => {});
+}
+
 export function toggleTerminal(): void {
   if (state.terminal.open && state.bottomTab === "terminal") {
     state.terminal.open = false;

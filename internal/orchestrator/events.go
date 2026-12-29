@@ -148,7 +148,18 @@ func (r *Runner) emitEvent(ev *session.Event, labels map[string]string) {
 		label = ev.Author
 	}
 	stage := inferStage(ev.Author, label)
-	r.OnEvent(Event{Kind: "stage", Stage: stage, Author: ev.Author, Label: label})
+	// Um delta parcial do mesmo autor e estágio não repete o "stage": a UI já
+	// está nesse estado e recebia dois eventos por token. Eventos completos
+	// sempre emitem e limpam o memo, para que o primeiro delta depois deles
+	// também emita: a UI usa o "stage" para voltar o agente a "running" (e o
+	// humor a "pensando") depois de tool_call, tool_result e handoff.
+	if !ev.Partial || stage != r.lastStage || ev.Author != r.lastStageAuthor {
+		r.OnEvent(Event{Kind: "stage", Stage: stage, Author: ev.Author, Label: label})
+	}
+	r.lastStage, r.lastStageAuthor = stage, ev.Author
+	if !ev.Partial {
+		r.lastStage, r.lastStageAuthor = "", ""
+	}
 
 	var tokens int32
 	if ev.LLMResponse.UsageMetadata != nil {

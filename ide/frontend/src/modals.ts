@@ -1,7 +1,8 @@
 import { icons } from "./icons";
 import type { AgyAccountQuota, AIProviderUsage, AIUsageReport, GitHubStatus, JevPolicy, JiraProfileSummary, ProviderHealthView, ProviderProfileSummary, ProvidersScanReport } from "./types";
 import { escapeHtml, formatMicroUsd, formatTokens, renderSkeletonCardsHtml, safeImageSrc } from "./utils";
-import { openFileInEditor, renderEditorBody, renderEditorBodyAsync, renderEditorTabs } from "./editor";
+import { openFileInEditor, renameOpenFileTabs, renderEditorBody, renderEditorBodyAsync, renderEditorTabs } from "./editor";
+import { notifyLSPDidClose } from "./lsp";
 import { refreshExplorerTree, renderLeftSidebar } from "./explorer";
 import { loadGitHubPRs, loadProjectIssues, refreshDiffs } from "./git";
 import { trapFocusIn, type FocusTrapHandle } from "./focus-trap";
@@ -10,6 +11,7 @@ import { refreshSkills } from "./models";
 import { syncChatExpandLayout, updateStatusBar } from "./shell";
 import { AI_USAGE_TAB_KEY, IDE_SETTINGS_TAB_KEY, TEAM_CONFIG_TAB_KEY, api, beginBusyOp, endBusyOp, setStatus, state, toast, toastError } from "./state";
 import { updateMissionBoardIfOpen } from "./teamconfig";
+import { editorTabKey, forgetTabState } from "./cm-editor";
 
 function rerenderProvidersSurface(): void {
   if (state.showAPIKeysModal) renderModalLayer();
@@ -1284,13 +1286,12 @@ function renderModalLayerInner() {
             return;
           }
           await backend.RenamePath(state.project.root, pm.targetRel, val);
-          for (const t of state.editorTabs) {
-            if (t.relPath === pm.targetRel) {
-              t.relPath = val;
-              t.name = val.split("/").pop() || val;
-            }
+          const renamedTabs = renameOpenFileTabs(state.editorTabs, pm.targetRel, val);
+          for (const oldPath of renamedTabs.keys()) {
+            forgetTabState(editorTabKey(state.activeProjectId, oldPath));
+            notifyLSPDidClose(oldPath);
           }
-          if (state.activeEditorPath === pm.targetRel) state.activeEditorPath = val;
+          state.activeEditorPath = renamedTabs.get(state.activeEditorPath) ?? state.activeEditorPath;
           closePm();
           await refreshExplorerTree();
           renderEditorTabs();
@@ -1298,7 +1299,11 @@ function renderModalLayerInner() {
           setStatus(`Renomeado para ${val}`);
         } else if (pm.mode === "delete") {
           await backend.DeletePath(state.project.root, pm.targetRel);
-          state.editorTabs = state.editorTabs.filter((t) => t.relPath !== pm.targetRel && !t.relPath.startsWith(pm.targetRel + "/"));
+          state.editorTabs = state.editorTabs.filter((t) => {
+            const removed = t.relPath === pm.targetRel || t.relPath.startsWith(pm.targetRel + "/");
+            if (removed) forgetTabState(editorTabKey(state.activeProjectId, t.relPath));
+            return !removed;
+          });
           if (!state.editorTabs.some((t) => t.relPath === state.activeEditorPath)) {
             state.activeEditorPath = state.editorTabs[0]?.relPath || "";
           }
