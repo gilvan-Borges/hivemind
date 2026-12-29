@@ -19,7 +19,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"google.golang.org/adk/v2/session"
@@ -809,36 +808,40 @@ func (s *Store) indexWriteDueLocked(meta Meta) bool {
 	return ahead < 0 || ahead >= indexTimestampSlack
 }
 
-// indexLockRetryAt is the time (unix nanoseconds) before which lockIndex does
-// not try the file lock again.
-var indexLockRetryAt atomic.Int64
+// indexLock is the in-process side of the lock of one index.json. Stores of the
+// same process queue on mu, so only other processes are left to the polling
+// file lock.
+type indexLock struct {
+	mu sync.Mutex
+	// retryAt is when the file lock is tried again after a timeout. It belongs
+	// to this index alone: the others must not lose their protection.
+	retryAt time.Time
+}
 
-// indexMutexes holds one mutex per index path. Stores of the same process
-// queue on it, so only other processes are left to the polling file lock.
-var indexMutexes sync.Map // string -> *sync.Mutex
+var indexLocks sync.Map // index path -> *indexLock
 
 // lockIndex serialises the read-merge-write of index.json across the Stores of
 // this process and, through the lock file, of other processes. It never fails:
 // when the file lock cannot be taken in time the caller goes on without it,
 // which is no worse than the merge alone.
 func lockIndex(path string) func() {
-	v, _ := indexMutexes.LoadOrStore(path, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
+	v, _ := indexLocks.LoadOrStore(path, &indexLock{})
+	l := v.(*indexLock)
+	l.mu.Lock()
 	start := time.Now()
-	if start.UnixNano() < indexLockRetryAt.Load() {
-		return mu.Unlock
+	if start.Before(l.retryAt) {
+		return l.mu.Unlock
 	}
 	release, err := fslockx.Lock(path, indexLockTimeout)
 	if err != nil || release == nil {
-		return mu.Unlock
+		return l.mu.Unlock
 	}
 	if time.Since(start) >= indexLockTimeout {
-		indexLockRetryAt.Store(start.Add(indexLockBackoff).UnixNano())
+		l.retryAt = start.Add(indexLockBackoff)
 	}
 	return func() {
 		release()
-		mu.Unlock()
+		l.mu.Unlock()
 	}
 }
 

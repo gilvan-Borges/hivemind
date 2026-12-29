@@ -154,7 +154,9 @@ var (
 // execução reabria o arquivo e relia (e ressanitizava) até 40 MiB; aqui a carga
 // completa acontece uma vez, e as lanes paralelas veem as amostras umas das
 // outras. Cada chamada lê só o que outros processos (CLI, serve) gravaram desde
-// a anterior; sem novidade, custa um stat.
+// a anterior; sem novidade, custa um stat. Essas linhas entram nas taxas, mas não
+// viram trabalho pendente: outra lane pode estar no meio de uma execução, e o
+// veredito de QA dela iria para o modelo do outro processo.
 // OpenOutcomeLog continua criando instâncias independentes.
 func SharedOutcomeLog(path string) *OutcomeLog {
 	if strings.TrimSpace(path) == "" {
@@ -173,7 +175,7 @@ func SharedOutcomeLog(path string) *OutcomeLog {
 	sharedOutcomesMu.Unlock()
 	e.once.Do(func() { e.log = openOutcomes(path) })
 	e.log.writeMu.Lock()
-	e.log.syncLocked(true)
+	e.log.syncLocked(false)
 	e.log.writeMu.Unlock()
 	return e.log
 }

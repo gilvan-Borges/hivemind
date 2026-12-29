@@ -743,6 +743,37 @@ func TestIndexNotRewrittenWhenUnreadable(t *testing.T) {
 	}
 }
 
+// Uma espera esgotada em um índice não tira a proteção dos demais.
+func TestIndexLockBackoffIsPerIndex(t *testing.T) {
+	busy := filepath.Join(t.TempDir(), "index.json")
+	other := filepath.Join(t.TempDir(), "index.json")
+	hold := func(path string) func() {
+		t.Helper()
+		release, err := fslockx.Lock(path, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+	waited := func(path string) bool {
+		started := time.Now()
+		lockIndex(path)()
+		return time.Since(started) >= indexLockTimeout
+	}
+	releaseBusy := hold(busy)
+	defer releaseBusy()
+	defer hold(other)()
+	if !waited(busy) {
+		t.Fatal("não esperou o lock preso")
+	}
+	if waited(busy) {
+		t.Fatal("deveria pular o lock que acabou de esgotar o prazo")
+	}
+	if !waited(other) {
+		t.Fatal("o lock de outro índice foi pulado")
+	}
+}
+
 // Com o lock entre processos preso por outro, a gravação segue em tempo
 // limitado e o evento está no disco quando AppendEvent retorna.
 func TestAppendEventBoundedWhenIndexLockIsHeld(t *testing.T) {
@@ -750,8 +781,6 @@ func TestAppendEventBoundedWhenIndexLockIsHeld(t *testing.T) {
 	ctx := context.Background()
 	st := mustOpen(t, dir)
 	sess := mustCreate(t, st, nil)
-	indexLockRetryAt.Store(0)
-	defer indexLockRetryAt.Store(0)
 	release, err := fslockx.Lock(st.indexPath(), time.Second)
 	if err != nil {
 		t.Fatal(err)

@@ -146,6 +146,7 @@ func TestQADoesNotGradeWorkOfOtherProcess(t *testing.T) {
 	if err := cli.Append(other); err != nil {
 		t.Fatal(err)
 	}
+	SharedOutcomeLog(path) // outra lane deste processo começa agora
 	if err := ide.NoteQA("acme/app", "", false); err != nil {
 		t.Fatal(err)
 	}
