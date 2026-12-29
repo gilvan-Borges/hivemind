@@ -42,6 +42,10 @@ type JevFactoryOptions struct {
 	Classify func(ctx context.Context, objective string) (string, error)
 }
 
+// sharedOutcomeLog é o log de resultados do processo, como o HealthStore
+// padrão: BuildRunner cria uma fábrica por execução e não pode recarregá-lo.
+var sharedOutcomeLog = jev.SharedOutcomeLog
+
 // NewJevModelFactory returns a Runner.NewModel callback that wraps modelx.New
 // with Jev routing, pin precedence, budget/worktree approval gating, circuit
 // breaker health tracking, between-call failover, and model_route/failover events.
@@ -111,7 +115,7 @@ func NewJevModelFactory(opts JevFactoryOptions) func(ctx context.Context, a team
 				outcomes = opts.Outcomes
 			} else if opts.HealthStore == nil && opts.Health == nil {
 				if p, err := jev.OutcomesPath(); err == nil {
-					outcomes = jev.OpenOutcomeLog(p)
+					outcomes = sharedOutcomeLog(p)
 				}
 			}
 			if opts.Creds != nil {

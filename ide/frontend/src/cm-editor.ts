@@ -1,27 +1,19 @@
 // Cola CodeMirror 6 para o editor de arquivos da IDE.
 // O editor.ts monta/desmonta; este módulo é o "dumb component": um EditorView
-// persistente por aba, com estado (doc + cursor + scroll) em cache por relPath.
+// persistente por aba, com estado (doc + cursor + scroll + undo) em cache por
+// projeto + relPath (ver cm-state-cache.ts).
 // Fase 3 do ROADMAP: Ghost Text inline (Tab / Ctrl+→ / Esc), Ctrl+K range apply
 // e decorações de revisão hunk-a-hunk diretamente no buffer editável.
-import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType, crosshairCursor, drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, hoverTooltip, keymap, lineNumbers, rectangularSelection, scrollPastEnd, type Tooltip } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { StreamLanguage, HighlightStyle, bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
+import { HighlightStyle, bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { tags as highlightTags } from "@lezer/highlight";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { go } from "@codemirror/lang-go";
-import { java } from "@codemirror/lang-java";
-import { javascript } from "@codemirror/lang-javascript";
-import { json } from "@codemirror/lang-json";
-import { python } from "@codemirror/lang-python";
-import { rust } from "@codemirror/lang-rust";
-import { markdown } from "@codemirror/lang-markdown";
-import { css } from "@codemirror/lang-css";
-import { html as htmlLang } from "@codemirror/lang-html";
-import { kotlin } from "@codemirror/legacy-modes/mode/clike";
-import { yaml } from "@codemirror/legacy-modes/mode/yaml";
-import { shell } from "@codemirror/legacy-modes/mode/shell";
+import { EditorStateCache, minimalTextChange, normalizeDocText } from "./cm-state-cache";
+
+export { createLineEndingKeeper, editorTabKey } from "./cm-state-cache";
 
 // Tema visual Havrus Obsidian & Brand Gold para o CodeMirror 6 (substitui o oneDark azulado).
 const hivemindHighlightStyle = syntaxHighlighting(HighlightStyle.define([
@@ -489,29 +481,65 @@ const lspCtrlClickHandler = EditorView.domEventHandlers({
 
 let view: EditorView | null = null;
 
-// Estado por aba: preserva doc/cursor/scroll quando a aba é retomada.
-const stateCache = new Map<string, EditorState>();
+// Estado por aba (projeto + relPath): preserva doc/cursor/scroll/undo quando a aba é retomada.
+const stateCache = new EditorStateCache();
+
+// Callback da aba montada agora. O listener do estado chama este ponteiro em
+// vez de capturar a closure da primeira aba: um estado em cache nunca escreve
+// na aba errada.
+let currentOnDocChange: CmDocChange | null = null;
+
+// Último scroll conhecido da aba montada (capturado com a view ainda no DOM;
+// depois que o host é substituído o scrollTop lido já seria 0).
+let liveScroll: StateEffect<unknown> | null = null;
+
+// Marca transações que só espelham o disco (watcher/revert): não são edição do
+// usuário, então chegam ao callback com external=true (não sujam a aba, mas o
+// LSP ainda precisa saber do conteúdo novo).
+const externalSyncAnnotation = Annotation.define<boolean>();
 
 export interface CmDocChange {
-  (text: string): void;
+  (text: string, external: boolean): void;
 }
 
-/** Resolve a extensão de linguagem pelo nome do arquivo. */
-export function languageExtensionFor(fileName: string): Extension {
-  const lower = fileName.toLowerCase();
-  if (lower.endsWith(".go")) return go();
-  if (lower.endsWith(".kt") || lower.endsWith(".kts")) return StreamLanguage.define(kotlin);
-  if (lower.endsWith(".java")) return java();
-  if (/\.(jsx?|mjs|tsx?)$/.test(lower)) return javascript({ typescript: /\.(ts|tsx)$/.test(lower), jsx: /\.(jsx|tsx)$/.test(lower) });
-  if (lower.endsWith(".json")) return json();
-  if (lower.endsWith(".py")) return python();
-  if (lower.endsWith(".rs")) return rust();
-  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return markdown();
-  if (lower.endsWith(".css")) return css();
-  if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xml") || lower.endsWith(".svg")) return htmlLang();
-  if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return StreamLanguage.define(yaml);
-  if (lower.endsWith(".sh") || lower.endsWith(".bash")) return StreamLanguage.define(shell);
-  return [];
+// As gramáticas (≈ 0,5 MB minificado) ficam em um chunk próprio, carregado sob
+// demanda na primeira montagem do editor: a IDE abre sem parseá-las e o arquivo
+// aparece na hora em texto puro; o realce entra quando o chunk resolve.
+type LanguageModule = typeof import("./cm-languages");
+let languageModule: LanguageModule | null = null;
+let languageModuleLoading: Promise<void> | null = null;
+
+// Sentinela "ainda sem gramática": distingue um estado criado antes do chunk
+// chegar de um arquivo que realmente não tem linguagem (que recebe outro []).
+const LANGUAGE_PENDING: Extension = [];
+const languageCompartment = new Compartment();
+// Nome do arquivo da aba montada, para aplicar a gramática quando ela chegar.
+let mountedFileName = "";
+
+function languageSlotFor(fileName: string): Extension {
+  return languageCompartment.of(languageModule ? languageModule.languageExtensionFor(fileName) : LANGUAGE_PENDING);
+}
+
+/** Aplica a gramática à view montada se o estado dela ainda está na sentinela. */
+function upgradeMountedLanguage(): void {
+  if (!view || !languageModule || !mountedFileName) return;
+  if (languageCompartment.get(view.state) !== LANGUAGE_PENDING) return;
+  view.dispatch({ effects: languageCompartment.reconfigure(languageModule.languageExtensionFor(mountedFileName)) });
+}
+
+function ensureLanguageModule(): void {
+  if (languageModule || languageModuleLoading) return;
+  languageModuleLoading = import("./cm-languages")
+    .then((mod) => {
+      languageModule = mod;
+      upgradeMountedLanguage();
+    })
+    .catch(() => {
+      // Sem o chunk o editor segue funcional em texto puro; tenta de novo na próxima montagem.
+    })
+    .finally(() => {
+      languageModuleLoading = null;
+    });
 }
 
 /** Cria o conjunto de extensões base do editor CM6 (exportado também para testes). */
@@ -548,34 +576,79 @@ export function createBaseExtensions(onDocChange: CmDocChange, fileName: string)
       ...historyKeymap,
       indentWithTab,
     ]),
-    languageExtensionFor(fileName),
+    languageSlotFor(fileName),
     hivemindTheme,
     hivemindHighlightStyle,
     EditorView.updateListener.of((v) => {
-      if (v.docChanged) onDocChange(v.state.doc.toString());
+      if (!v.docChanged) return;
+      if (liveScroll && v.view === view) liveScroll = liveScroll.map(v.changes) ?? null;
+      const external = v.transactions.every((tr) => !tr.docChanged || tr.annotation(externalSyncAnnotation));
+      onDocChange(v.state.doc.toString(), external);
     }),
   ];
 }
 
-/** Monta (ou reusa) o editor CodeMirror para a aba atual dentro de host. */
+function dispatchDocChange(text: string, external: boolean): void {
+  currentOnDocChange?.(text, external);
+}
+
+/**
+ * Estado vivo pronto para o cache: sem Ghost Text pendurado e sem os blocos de
+ * revisão, que são recalculados a cada montagem (blocos antigos na tela
+ * apontariam para um diff que pode já ter mudado).
+ */
+function stateForCache(live: EditorState): EditorState {
+  const effects: StateEffect<unknown>[] = [];
+  if (live.field(ghostTextField, false)) effects.push(setGhostTextEffect.of(null));
+  if (live.field(inlineDiffField, false)?.size) effects.push(setInlineDiffHunksEffect.of({ hunks: [], callbacks: null }));
+  return effects.length > 0 ? live.update({ effects }).state : live;
+}
+
+function saveMountedState(): void {
+  if (!view || stateCache.mountedKey() === null) return;
+  stateCache.saveMounted(stateForCache(view.state), liveScroll);
+}
+
+function trackScroll(target: EditorView): void {
+  target.scrollDOM.addEventListener(
+    "scroll",
+    () => {
+      if (target !== view || !target.dom.isConnected) return;
+      liveScroll = target.scrollSnapshot();
+    },
+    { passive: true }
+  );
+}
+
+/**
+ * Monta (ou reusa) o editor CodeMirror para a aba atual dentro de host.
+ * tabKey vem de editorTabKey(projectId, relPath).
+ */
 export function mountCodeMirror(host: HTMLElement, tabKey: string, content: string, fileName: string, onDocChange: CmDocChange): EditorView | null {
   if (!host) return null;
-  let st = stateCache.get(tabKey);
-  if (st && st.doc.toString() !== content) {
-    st = undefined;
-  }
-  if (!st) {
-    st = EditorState.create({ doc: content, extensions: createBaseExtensions(onDocChange, fileName) });
-    stateCache.set(tabKey, st);
-  }
+  // Antes de trocar: o estado vivo (undo, cursor, scroll) volta para o cache da aba que sai.
+  saveMountedState();
+  const resolved = stateCache.resolve(tabKey, content, () =>
+    EditorState.create({ doc: content, extensions: createBaseExtensions(dispatchDocChange, fileName) })
+  );
+  currentOnDocChange = onDocChange;
+  liveScroll = resolved.scroll;
+  mountedFileName = fileName;
+  ensureLanguageModule();
   if (view) {
     if (view.dom.parentElement !== host) {
       host.replaceChildren(view.dom);
     }
-    view.setState(st);
-    return view;
+    view.setState(resolved.state);
+  } else {
+    view = new EditorView({ state: resolved.state, parent: host });
+    trackScroll(view);
   }
-  view = new EditorView({ state: st, parent: host });
+  // Estado que ficou em cache desde antes de a gramática carregar.
+  upgradeMountedLanguage();
+  if (resolved.scroll) {
+    view.dispatch({ effects: resolved.scroll });
+  }
   return view;
 }
 
@@ -587,30 +660,53 @@ export function activeEditorView(): EditorView | null {
 /** Desmonta o editor (aba não-arquivo ou nenhuma aba ativa). */
 export function unmountCodeMirror(): void {
   if (view) {
+    saveMountedState();
     view.destroy();
     view = null;
   }
+  stateCache.release();
+  currentOnDocChange = null;
+  liveScroll = null;
+  mountedFileName = "";
 }
 
 /** Esquece o estado em cache de uma aba fechada. */
 export function forgetTabState(tabKey: string): void {
-  stateCache.delete(tabKey);
+  if (stateCache.isMounted(tabKey)) {
+    currentOnDocChange = null;
+    liveScroll = null;
+  }
+  stateCache.forget(tabKey);
+}
+
+/** Esquece o estado em cache de todas as abas de um projeto (aba de projeto fechada). */
+export function forgetProjectTabStates(projectId: string): void {
+  const mounted = stateCache.mountedKey();
+  stateCache.forgetProject(projectId);
+  if (mounted !== null && stateCache.mountedKey() === null) {
+    currentOnDocChange = null;
+    liveScroll = null;
+  }
 }
 
 /**
  * Sincroniza o doc da view quando o arquivo mudou no disco (file watcher ou revert de hunk).
- * Retorna true quando a substituição foi feita na view ativa.
+ * Retorna true quando a aba está montada e a view ficou com o conteúdo novo
+ * (troca mínima, sem re-render: viewport, cursor e undo preservados).
  */
 export function syncCodeMirrorDoc(tabKey: string, content: string): boolean {
-  const st = stateCache.get(tabKey);
-  if (!st) return false;
-  if (st.doc.toString() === content) return false;
-  if (view && view.state === st) {
-    view.dispatch({ changes: { from: 0, to: st.doc.length, insert: content } });
-    stateCache.set(tabKey, view.state);
+  if (view && stateCache.isMounted(tabKey)) {
+    const change = minimalTextChange(view.state.doc.toString(), normalizeDocText(content));
+    if (change) {
+      view.dispatch({ changes: change, annotations: externalSyncAnnotation.of(true) });
+    }
     return true;
   }
-  stateCache.delete(tabKey);
+  // Aba fora da view: se o estado em cache ficou velho, será recriado na próxima montagem.
+  const cached = stateCache.get(tabKey);
+  if (cached && cached.state.doc.toString() !== normalizeDocText(content)) {
+    stateCache.forget(tabKey);
+  }
   return false;
 }
 

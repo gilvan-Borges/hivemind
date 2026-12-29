@@ -261,3 +261,54 @@ func TestHubResidentActions(t *testing.T) {
 		}
 	}
 }
+
+// Regressão: com o canal cheio o quadro descartado era o novo, e o último
+// snapshot (fim do turno) nunca chegava a um assinante lento.
+func TestOfferLatestKeepsNewestFrame(t *testing.T) {
+	ch := make(chan []byte, 3)
+	for i := 0; i < 50; i++ {
+		offerLatest(ch, []byte{byte(i)})
+	}
+	var last byte
+	n := 0
+	for len(ch) > 0 {
+		last = (<-ch)[0]
+		n++
+	}
+	if n != 3 {
+		t.Fatalf("esperava o canal cheio (3 quadros), tinha %d", n)
+	}
+	if last != 49 {
+		t.Fatalf("o último quadro lido deveria ser o mais novo (49), foi %d", last)
+	}
+}
+
+func TestBroadcastDeliversLatestSnapshotToSlowSubscriber(t *testing.T) {
+	h := NewHub(nil)
+
+	ch := make(chan []byte, 2)
+	h.subMu.Lock()
+	h.subs[ch] = struct{}{}
+	h.subMu.Unlock()
+	defer func() {
+		h.subMu.Lock()
+		delete(h.subs, ch)
+		h.subMu.Unlock()
+	}()
+
+	// O assinante não lê nada enquanto 20 mudanças acontecem.
+	for i := 0; i < 20; i++ {
+		h.broadcast()
+	}
+	want, err := json.Marshal(h.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last []byte
+	for len(ch) > 0 {
+		last = <-ch
+	}
+	if string(last) != string(want) {
+		t.Fatal("o último quadro recebido não é o snapshot atual")
+	}
+}

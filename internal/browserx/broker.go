@@ -21,6 +21,22 @@ import (
 
 var errInUse = errors.New("porta do Chrome ocupada")
 
+// Motivos de cancelamento de uma chamada em andamento.
+var (
+	errStoppedByUser = errors.New("interrompido pelo botão Parar da extensão")
+	errExtensionGone = errors.New("extensão do Chrome desconectou")
+)
+
+// linkWriteTimeout limita uma escrita para a extensão.
+const linkWriteTimeout = 10 * time.Second
+
+// pendingCall é uma chamada esperando o resultado da extensão em link.
+type pendingCall struct {
+	link   *extLink
+	result chan Message
+	cancel context.CancelCauseFunc
+}
+
 // ChatHandler recebe o texto do side panel. A IDE e o `hivemind serve`
 // registram o deles. Sem handler, o painel ouve que ninguém está no comando.
 type ChatHandler func(text string) (string, error)
@@ -54,21 +70,19 @@ func (e *extLink) write(ctx context.Context, m Message) error {
 type Broker struct {
 	token string
 
-	mu         sync.Mutex
-	port       int
-	srv        *http.Server
-	ext        *extLink
-	pending    map[string]chan Message
-	cancelCall context.CancelFunc
-	cancelID   string
-	chat       ChatHandler
+	mu      sync.Mutex
+	port    int
+	srv     *http.Server
+	ext     *extLink
+	pending map[string]pendingCall
+	chat    ChatHandler
 }
 
 func newBroker(cfg Config) *Broker {
 	return &Broker{
 		token:   cfg.Token,
 		port:    cfg.Port,
-		pending: map[string]chan Message{},
+		pending: map[string]pendingCall{},
 	}
 }
 
@@ -180,25 +194,35 @@ func (b *Broker) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var extLinkRef *extLink
+	var old *extLink
 	if hello.Role == "extension" {
 		extLinkRef = &extLink{c: conn}
+		// Registra antes de responder: quem recebe o hello já pode ser chamado.
+		// O lock de escrita segura as chamadas até o hello sair.
+		extLinkRef.mu.Lock()
+		b.mu.Lock()
+		old = b.ext
+		b.ext = extLinkRef
+		b.mu.Unlock()
 	}
-	if err := writeMsg(r.Context(), conn, Message{Type: "hello", OK: true, Role: hello.Role}); err != nil {
+	err = writeMsg(r.Context(), conn, Message{Type: "hello", OK: true, Role: hello.Role})
+	if extLinkRef != nil {
+		extLinkRef.mu.Unlock()
+		if old != nil {
+			// O handshake com uma extensão travada leva segundos; a nova não espera.
+			go func() { _ = old.c.Close(websocket.StatusGoingAway, "") }()
+		}
+	}
+	if err != nil {
+		if extLinkRef != nil {
+			b.dropExtension(extLinkRef)
+		}
 		_ = conn.Close(websocket.StatusInternalError, "")
 		return
 	}
-	if extLinkRef != nil {
-		b.mu.Lock()
-		old := b.ext
-		b.ext = extLinkRef
-		b.mu.Unlock()
-		if old != nil {
-			_ = old.c.Close(websocket.StatusGoingAway, "")
-		}
-	}
 	switch hello.Role {
 	case "extension":
-		b.readExtension(r.Context(), conn)
+		b.readExtension(r.Context(), extLinkRef)
 	case "agent":
 		b.readAgent(r.Context(), conn)
 	default:
@@ -218,28 +242,25 @@ func writeRaw(ctx context.Context, conn *websocket.Conn, m Message) error {
 	return conn.Write(ctx, websocket.MessageText, data)
 }
 
-func (b *Broker) readExtension(ctx context.Context, conn *websocket.Conn) {
+// dropExtension esquece link e encerra só as chamadas que dependiam dele: uma
+// extensão que reconectou pode já ter chamadas próprias em andamento.
+func (b *Broker) dropExtension(link *extLink) {
 	b.mu.Lock()
-	link := b.ext
-	b.mu.Unlock()
+	defer b.mu.Unlock()
+	if b.ext == link {
+		b.ext = nil
+	}
+	for _, call := range b.pending {
+		if call.link == link {
+			call.cancel(errExtensionGone)
+		}
+	}
+}
+
+func (b *Broker) readExtension(ctx context.Context, link *extLink) {
+	conn := link.c
 	defer func() {
-		b.mu.Lock()
-		if b.ext != nil && b.ext.c == conn {
-			b.ext = nil
-		}
-		pending := b.pending
-		b.pending = make(map[string]chan Message)
-		cancel := b.cancelCall
-		b.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-		for id, ch := range pending {
-			select {
-			case ch <- Message{Type: "result", ID: id, OK: false, Text: "extensão do Chrome desconectou"}:
-			default:
-			}
-		}
+		b.dropExtension(link)
 		_ = conn.Close(websocket.StatusNormalClosure, "")
 	}()
 	for {
@@ -257,9 +278,7 @@ func (b *Broker) readExtension(ctx context.Context, conn *websocket.Conn) {
 		case "stop":
 			b.cancelInflight()
 		case "chat":
-			if link != nil {
-				go b.handleChat(link, m.Text)
-			}
+			go b.handleChat(link, m.Text)
 		case "allow_host":
 			if host := strings.TrimSpace(strings.ToLower(m.Host)); httpHostOK(host) && !allowHost(host) {
 				_ = rememberHost(host)
@@ -270,23 +289,23 @@ func (b *Broker) readExtension(ctx context.Context, conn *websocket.Conn) {
 
 func (b *Broker) deliver(m Message) {
 	b.mu.Lock()
-	ch := b.pending[m.ID]
+	call, ok := b.pending[m.ID]
 	b.mu.Unlock()
-	if ch == nil {
+	if !ok {
 		return
 	}
 	select {
-	case ch <- m:
+	case call.result <- m:
 	default:
 	}
 }
 
+// cancelInflight interrompe todas as chamadas em andamento (botão Parar).
 func (b *Broker) cancelInflight() {
 	b.mu.Lock()
-	cancel := b.cancelCall
-	b.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	defer b.mu.Unlock()
+	for _, call := range b.pending {
+		call.cancel(errStoppedByUser)
 	}
 }
 
@@ -393,43 +412,42 @@ func (b *Broker) Call(ctx context.Context, tool string, args map[string]any) (Me
 	}
 	id := newID()
 	ch := make(chan Message, 1)
-	callCtx, cancel := context.WithCancel(ctx)
+	callCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	b.mu.Lock()
 	link := b.ext
 	if link == nil {
 		b.mu.Unlock()
-		cancel()
 		return Message{}, fmt.Errorf("extensão do Chrome não está conectada. Rode hivemind browser install e abra o side panel")
 	}
-	b.pending[id] = ch
-	b.cancelCall = cancel
-	b.cancelID = id
+	b.pending[id] = pendingCall{link: link, result: ch, cancel: cancel}
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
 		delete(b.pending, id)
-		if b.cancelID == id {
-			b.cancelCall = nil
-			b.cancelID = ""
-		}
 		b.mu.Unlock()
-		cancel()
 	}()
-	if err := link.write(callCtx, Message{Type: "activity", Text: activityText(tool, args)}); err != nil {
+	// Prazo próprio, sem callCtx: a biblioteca fecha a conexão quando o contexto
+	// de uma escrita é cancelado, e um Parar nesse instante derrubaria a
+	// extensão inteira.
+	writeCtx, writeDone := context.WithTimeout(context.WithoutCancel(ctx), linkWriteTimeout)
+	defer writeDone()
+	if err := link.write(writeCtx, Message{Type: "activity", Text: activityText(tool, args)}); err != nil {
 		return Message{}, fmt.Errorf("extensão do Chrome caiu")
 	}
-	if err := link.write(callCtx, Message{Type: "call", ID: id, Tool: tool, Args: args}); err != nil {
+	if err := link.write(writeCtx, Message{Type: "call", ID: id, Tool: tool, Args: args}); err != nil {
 		return Message{}, fmt.Errorf("extensão do Chrome caiu")
 	}
 	select {
 	case <-callCtx.Done():
+		cause := context.Cause(callCtx)
+		if errors.Is(cause, errExtensionGone) {
+			return Message{}, cause
+		}
 		abort, cancelAbort := context.WithTimeout(context.Background(), time.Second)
 		_ = link.write(abort, Message{Type: "abort", ID: id})
 		cancelAbort()
-		if errors.Is(callCtx.Err(), context.Canceled) && ctx.Err() == nil {
-			return Message{}, fmt.Errorf("interrompido pelo botão Parar da extensão")
-		}
-		return Message{}, callCtx.Err()
+		return Message{}, cause
 	case res := <-ch:
 		res.Text = Redact(res.Text, b.token)
 		if res.Image != "" && len(res.Image) > 700_000 {
@@ -446,11 +464,10 @@ func (b *Broker) Close() error {
 	ext := b.ext
 	b.srv = nil
 	b.ext = nil
-	cancel := b.cancelCall
-	b.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	for _, call := range b.pending {
+		call.cancel(errExtensionGone)
 	}
+	b.mu.Unlock()
 	if ext != nil {
 		_ = ext.c.Close(websocket.StatusGoingAway, "")
 	}

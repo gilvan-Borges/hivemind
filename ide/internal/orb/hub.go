@@ -582,19 +582,41 @@ func firstNonEmpty(values ...string) string {
 }
 
 func (h *Hub) broadcast() {
+	h.subMu.Lock()
+	defer h.subMu.Unlock()
+	// Sem assinantes (Orb fechado) não há por que serializar o snapshot: isto
+	// roda a cada evento do residente, inclusive cada pedaço de texto em
+	// streaming.
+	if len(h.subs) == 0 {
+		return
+	}
+	// Snapshot + marshal sob subMu: dois broadcasts concorrentes não podem
+	// entregar o snapshot mais antigo por último.
 	data, err := json.Marshal(h.Snapshot())
 	if err != nil {
 		return
 	}
-	h.subMu.Lock()
 	for ch := range h.subs {
+		offerLatest(ch, data)
+	}
+}
+
+// offerLatest entrega data sem bloquear. Com o canal cheio, descarta o quadro
+// MAIS ANTIGO para abrir espaço: cada quadro é um snapshot completo, então o
+// que não pode se perder é o último (texto final / "finish"). Antes o descartado
+// era o novo, e um Orb lento ficava preso em "pensando" após o fim do turno.
+func offerLatest(ch chan []byte, data []byte) {
+	for i := 0; i < 2; i++ {
 		select {
 		case ch <- data:
+			return
 		default:
-			// Drop slow frame; subscriber will get the next one.
+		}
+		select {
+		case <-ch:
+		default:
 		}
 	}
-	h.subMu.Unlock()
 }
 
 func (h *Hub) authorized(r *http.Request) bool {

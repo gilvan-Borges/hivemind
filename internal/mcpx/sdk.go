@@ -243,8 +243,18 @@ func (s *sdkSession) Tools(ctx context.Context) ([]RemoteTool, error) {
 	return out, nil
 }
 
+// sdkCallContext respeita o prazo que Host.Call já calculou a partir de
+// timeout_seconds. Um teto fixo de 60 s aqui encurtava a configuração em
+// silêncio; o padrão só entra para quem chama sem prazo nenhum.
+func sdkCallContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, DefaultCallTimeout)
+}
+
 func (s *sdkSession) Call(ctx context.Context, name string, args map[string]any) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := sdkCallContext(ctx)
 	defer cancel()
 	res, err := s.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {

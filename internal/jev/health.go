@@ -156,12 +156,12 @@ type outcomeSample struct {
 }
 
 type circuitRecord struct {
-	Circuit            CircuitState    `json:"circuit"`
-	Reason             string          `json:"reason,omitempty"`
-	FailureCount       int             `json:"failureCount,omitempty"`
-	ConsecutiveOutages int             `json:"consecutiveOutages,omitempty"`
-	OpenedAt           time.Time       `json:"openedAt,omitempty"`
-	Until              time.Time       `json:"until,omitempty"`
+	Circuit            CircuitState `json:"circuit"`
+	Reason             string       `json:"reason,omitempty"`
+	FailureCount       int          `json:"failureCount,omitempty"`
+	ConsecutiveOutages int          `json:"consecutiveOutages,omitempty"`
+	OpenedAt           time.Time    `json:"openedAt,omitempty"`
+	Until              time.Time    `json:"until,omitempty"`
 	// HalfOpenLeaseUntil holds the TTL lease of the single half-open probe slot
 	// (Spec 06 §3). Replaces the old HalfOpenInFlight boolean that leaked
 	// forever when a probe died without a classifiable outcome.
@@ -202,9 +202,12 @@ type HealthStore struct {
 
 	// Spend write debounce (Spec 06 §3): the ledger is monotone, so it only
 	// hits the disk once per recordSpendDebounce window; any circuit-changing
-	// save flushes the pending delta immediately.
+	// save flushes the pending delta immediately. spendTimer persists the tail
+	// when no later call arrives.
 	lastSpendSave time.Time
-	spendDirty   bool
+	spendDirty    bool
+	spendTimer    *time.Timer
+	afterFunc     func(time.Duration, func()) *time.Timer // testes substituem
 }
 
 // recordSpendDebounce bounds health.json rewrites caused by spend accounting.
@@ -234,6 +237,8 @@ func NewHealthStore(path string, cooldown CooldownConfig) *HealthStore {
 		path:     path,
 		cooldown: cooldown,
 		nowFn:    time.Now,
+
+		afterFunc: time.AfterFunc,
 		state: healthFile{
 			Version:   1,
 			Providers: map[string]*providerStateRecord{},
@@ -488,13 +493,35 @@ func (h *HealthStore) RecordSpend(provider string, microUSD int64) {
 	now := h.nowFn()
 	pr := h.ensureProviderLocked(provider, now)
 	pr.DailySpentMicro += microUSD
-	if h.spendDirty || now.Sub(h.lastSpendSave) >= recordSpendDebounce {
+	since := now.Sub(h.lastSpendSave)
+	if since < 0 || since >= recordSpendDebounce { // since < 0: relógio atrasado
 		h.saveLocked()
 		h.lastSpendSave = now
 	} else {
 		h.spendDirty = true
+		if h.spendTimer == nil && h.path != "" {
+			due := h.lastSpendSave.Add(recordSpendDebounce)
+			h.spendTimer = h.afterFunc(recordSpendDebounce-since, func() { h.flushSpend(due) })
+		}
 	}
 	h.mu.Unlock()
+}
+
+// flushSpend grava o que sobrou da janela de debounce. at é o instante em que
+// ela terminou e abre a janela seguinte.
+func (h *HealthStore) flushSpend(at time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.spendTimer = nil
+	if !h.spendDirty {
+		return // um evento de circuito já gravou
+	}
+	// Diretório removido nesse meio-tempo: uma gravação tardia não o recria.
+	if _, err := os.Stat(filepath.Dir(h.path)); err != nil {
+		return
+	}
+	h.saveLocked()
+	h.lastSpendSave = at
 }
 
 // RecordFailure classifies and records a call failure, opening the appropriate

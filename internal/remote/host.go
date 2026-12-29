@@ -22,7 +22,7 @@ var headlessProbeFn = func(ctx context.Context, hub *Hub) {
 	if hub == nil {
 		return
 	}
-	views := modelx.ProbeAllProvidersHealth(ctx, modelx.DefaultJevHealthStore(), jev.DefaultPolicy())
+	views := modelx.ProbeProvidersHealthBackground(ctx, modelx.DefaultJevHealthStore(), jev.DefaultPolicy())
 	hub.HandleProviderHealth(views, false)
 }
 

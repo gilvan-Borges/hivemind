@@ -184,10 +184,18 @@ type githubWatchWorker struct {
 	lastPRs    []ProjectPullRequest
 	lastPollAt time.Time
 	failStreak int
-	cancel     context.CancelFunc
-	triggerCh  chan struct{}
-	doneCh     chan struct{}
+	// isGHUntil: até quando vale a última detecção positiva de "é GitHub".
+	isGHUntil time.Time
+	cancel    context.CancelFunc
+	triggerCh chan struct{}
+	doneCh    chan struct{}
 }
+
+// githubDetectTTL é por quanto tempo uma detecção positiva de workspace GitHub
+// é reaproveitada. A detecção varre diretórios e lança `git rev-parse` e
+// `git remote get-url` por repositório; refazê-la a cada poll de 60s era puro
+// custo de processo (caro no Windows), pois o remoto quase nunca muda.
+const githubDetectTTL = 10 * time.Minute
 
 // NewGitHubMonitor constructs a GitHubMonitor with the default polling interval.
 func NewGitHubMonitor(emit func(GitHubSyncEvent)) *GitHubMonitor {
@@ -397,17 +405,26 @@ func (m *GitHubMonitor) pollOnce(ctx context.Context, _ string, w *githubWatchWo
 	if ctx.Err() != nil {
 		return
 	}
-	checkCtx, cancelCheck := context.WithTimeout(ctx, 5*time.Second)
-	isGH := true
-	if m.IsGitHubFn != nil {
-		isGH = m.IsGitHubFn(checkCtx, w.workspace)
-	}
-	cancelCheck()
+	m.mu.Lock()
+	isGH := m.now().Before(w.isGHUntil)
+	m.mu.Unlock()
 	if !isGH {
+		isGH = true
+		if m.IsGitHubFn != nil {
+			checkCtx, cancelCheck := context.WithTimeout(ctx, 5*time.Second)
+			isGH = m.IsGitHubFn(checkCtx, w.workspace)
+			cancelCheck()
+		}
 		m.mu.Lock()
-		w.failStreak = 3 // back off gently on non-GitHub folders
+		if isGH {
+			w.isGHUntil = m.now().Add(githubDetectTTL)
+		} else {
+			w.failStreak = 3 // back off gently on non-GitHub folders
+		}
 		m.mu.Unlock()
-		return
+		if !isGH {
+			return
+		}
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
@@ -420,6 +437,7 @@ func (m *GitHubMonitor) pollOnce(ctx context.Context, _ string, w *githubWatchWo
 	if err != nil {
 		m.mu.Lock()
 		w.failStreak++
+		w.isGHUntil = time.Time{} // falhou: redetecta no próximo ciclo.
 		m.mu.Unlock()
 		return
 	}
