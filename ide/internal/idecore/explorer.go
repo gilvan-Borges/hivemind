@@ -2,6 +2,7 @@ package idecore
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gilvan-Borges/HiveMind/internal/strx"
@@ -265,18 +267,42 @@ func SearchFiles(root, query string, limit int) []string {
 
 const maxIndexedFiles = 20000
 
+// indexMinRefreshInterval é o intervalo mínimo entre varreduras completas
+// disparadas por Invalidate (mudanças vindas do watcher).
+const indexMinRefreshInterval = time.Second
+
 // FileIndex maintains a thread-safe in-memory index of workspace file paths
 // per project root for sub-millisecond @arquivo and Ctrl+P Quick Open searches
 // across multiple simultaneously open project tabs.
 type FileIndex struct {
 	mu     sync.RWMutex
 	byRoot map[string][]string
+	// flights: no máximo uma varredura por raiz; quem chega durante uma marca
+	// dirty e espera a varredura seguinte, em vez de iniciar outra em paralelo.
+	flights map[string]*indexFlight
+	// pending/lastWalk: coalescência de Invalidate (ver indexMinRefreshInterval).
+	pending     map[string]bool
+	lastWalk    map[string]time.Time
+	minInterval time.Duration
+
+	// walkHook, se definido, roda no início de cada varredura (testes).
+	walkHook func(root string)
+}
+
+type indexFlight struct {
+	waiters int // chamadas que se penduraram neste voo
+	dirty   bool
+	done    chan struct{}
 }
 
 // NewFileIndex constructs an empty FileIndex.
 func NewFileIndex() *FileIndex {
 	return &FileIndex{
-		byRoot: make(map[string][]string),
+		byRoot:      make(map[string][]string),
+		flights:     make(map[string]*indexFlight),
+		pending:     make(map[string]bool),
+		lastWalk:    make(map[string]time.Time),
+		minInterval: indexMinRefreshInterval,
 	}
 }
 
@@ -288,13 +314,105 @@ func normalizeRootKey(absRoot string) string {
 	return clean
 }
 
-// Refresh walks root once and replaces the indexed file list for that workspace.
+// Refresh walks root and replaces the indexed file list for that workspace.
+//
+// Varreduras da mesma raiz nunca rodam em paralelo: antes, cada lote do watcher
+// (até ~4/s enquanto um agente ou build grava arquivos) iniciava uma varredura
+// completa, e uma varredura antiga que terminasse depois de uma nova
+// sobrescrevia o índice com dados velhos. Agora quem chega com uma varredura em
+// curso pede mais uma passada e espera por ela; N chamadas concorrentes custam
+// no máximo duas varreduras e o resultado guardado é sempre o mais recente.
 func (f *FileIndex) Refresh(root string) error {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
 	absRoot = filepath.Clean(absRoot)
+	key := normalizeRootKey(absRoot)
+
+	f.mu.Lock()
+	if f.flights == nil {
+		f.flights = make(map[string]*indexFlight)
+	}
+	if fl := f.flights[key]; fl != nil {
+		fl.dirty = true
+		fl.waiters++
+		done := fl.done
+		f.mu.Unlock()
+		<-done
+		return nil
+	}
+	fl := &indexFlight{done: make(chan struct{})}
+	f.flights[key] = fl
+	f.mu.Unlock()
+
+	for {
+		f.mu.Lock()
+		if f.lastWalk == nil {
+			f.lastWalk = make(map[string]time.Time)
+		}
+		f.lastWalk[key] = time.Now()
+		hook := f.walkHook
+		f.mu.Unlock()
+		if hook != nil {
+			hook(absRoot)
+		}
+		collected := walkIndexedFiles(absRoot)
+
+		f.mu.Lock()
+		if f.byRoot == nil {
+			f.byRoot = make(map[string][]string)
+		}
+		f.byRoot[key] = collected
+		if !fl.dirty {
+			delete(f.flights, key)
+			f.mu.Unlock()
+			close(fl.done)
+			return nil
+		}
+		fl.dirty = false
+		f.mu.Unlock()
+	}
+}
+
+// Invalidate agenda, em segundo plano, uma nova varredura de root. Chamadas
+// repetidas enquanto há uma agendada são absorvidas, e duas varreduras
+// disparadas por aqui ficam ao menos minInterval distantes — é o caminho para
+// eventos do watcher, que chegam em rajadas.
+func (f *FileIndex) Invalidate(root string) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return
+	}
+	absRoot = filepath.Clean(absRoot)
+	key := normalizeRootKey(absRoot)
+
+	f.mu.Lock()
+	if f.pending == nil {
+		f.pending = make(map[string]bool)
+	}
+	if f.pending[key] {
+		f.mu.Unlock()
+		return
+	}
+	f.pending[key] = true
+	wait := f.minInterval - time.Since(f.lastWalk[key])
+	f.mu.Unlock()
+
+	go func() {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		// Libera antes de varrer: mudanças que chegarem durante a varredura
+		// agendam a próxima.
+		f.mu.Lock()
+		delete(f.pending, key)
+		f.mu.Unlock()
+		_ = f.Refresh(absRoot)
+	}()
+}
+
+func walkIndexedFiles(absRoot string) []string {
 	var collected []string
 	_ = filepath.WalkDir(absRoot, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -316,14 +434,7 @@ func (f *FileIndex) Refresh(root string) error {
 		}
 		return nil
 	})
-	key := normalizeRootKey(absRoot)
-	f.mu.Lock()
-	if f.byRoot == nil {
-		f.byRoot = make(map[string][]string)
-	}
-	f.byRoot[key] = collected
-	f.mu.Unlock()
-	return nil
+	return collected
 }
 
 // Files returns a snapshot of all indexed relative file paths for root,
@@ -494,6 +605,13 @@ func SearchWorkspaceText(root, query string, maxResults int) ([]TextSearchMatch,
 // SearchWorkspaceTextIndexed performs a parallel worker-pool text search across root,
 // reusing idx when provided to skip filesystem directory walks.
 func SearchWorkspaceTextIndexed(idx *FileIndex, root, query string, maxResults int) ([]TextSearchMatch, error) {
+	return SearchWorkspaceTextContext(context.Background(), idx, root, query, maxResults)
+}
+
+// SearchWorkspaceTextContext é SearchWorkspaceTextIndexed com cancelamento: os
+// workers param no próximo arquivo quando ctx termina. Uma busca substituída
+// devolve o que já tinha achado, sem erro (o resultado é descartado na interface).
+func SearchWorkspaceTextContext(ctx context.Context, idx *FileIndex, root, query string, maxResults int) ([]TextSearchMatch, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, nil
@@ -553,7 +671,7 @@ func SearchWorkspaceTextIndexed(idx *FileIndex, root, query string, maxResults i
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				if atomic.LoadInt64(&totalHits) >= int64(maxResults) {
+				if ctx.Err() != nil || atomic.LoadInt64(&totalHits) >= int64(maxResults) {
 					return
 				}
 				rel := relPaths[i]

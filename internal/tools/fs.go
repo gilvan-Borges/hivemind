@@ -216,7 +216,16 @@ func (d Deps) writeFile(args writeArgs) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	if err := atomicx.WriteFile(path, []byte(args.Content), 0o644); err != nil {
+	// Sobrescrever mantém o modo do arquivo existente (igual ao edit_file):
+	// com 0644 fixo, scripts como gradlew, *.sh e hooks do git perdiam o bit
+	// de execução a cada write_file.
+	perm := os.FileMode(0o644)
+	if info, statErr := os.Stat(path); statErr == nil && info.Mode().IsRegular() {
+		if existing := info.Mode().Perm(); existing != 0 {
+			perm = existing
+		}
+	}
+	if err := atomicx.WriteFile(path, []byte(args.Content), perm); err != nil {
 		return "", err
 	}
 	d.tracker.refresh(path)

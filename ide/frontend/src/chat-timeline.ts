@@ -64,6 +64,18 @@ function stripOrphanToolCallsTail(input: string): string {
   return input.slice(0, anchor.index).trimEnd();
 }
 
+// Literais sem os quais sanitizeAssistantText nunca altera o texto: o envelope
+// exige "text" ou "tool_calls" e a cauda órfã de tool_calls exige "arguments".
+const ENVELOPE_MARKERS = ['"text"', '"tool_calls"', '"arguments"'];
+const ENVELOPE_MARKER_MAX_LEN = 12;
+
+function hasEnvelopeMarker(text: string): boolean {
+  for (const marker of ENVELOPE_MARKERS) {
+    if (text.includes(marker)) return true;
+  }
+  return false;
+}
+
 /**
  * Remove vazamentos defensivos do envelope JSON `{"text":...,"tool_calls":[...]}`
  * (puro, cercado por markdown, após prosa inicial ou caudas órfãs de tool_calls).
@@ -72,7 +84,15 @@ function stripOrphanToolCallsTail(input: string): string {
 export function sanitizeAssistantText(raw: string | undefined | null): string {
   const input = String(raw ?? "");
   if (!input) return "";
+  // Atalho exato: todo ramo abaixo que altera o texto exige um destes
+  // marcadores literais; sem eles o resultado é o próprio input.
+  if (!hasEnvelopeMarker(input)) return input;
+  return sanitizeAssistantTextFull(input);
+}
 
+/** Caminho completo da sanitização, sem o atalho (exportado para o teste diferencial). */
+export function sanitizeAssistantTextFull(input: string): string {
+  if (!input) return "";
   const trimmed = input.trim();
   if (trimmed.startsWith("```")) {
     const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)(?:\s*```\s*)?$/i);
@@ -118,6 +138,54 @@ export function sanitizeAssistantText(raw: string | undefined | null): string {
   return stripOrphanToolCallsTail(input);
 }
 
+/**
+ * Memoiza uma transformação do texto por objeto de mensagem: só recalcula
+ * quando m.text muda. O flush do chat roda a cada frame sobre todas as
+ * mensagens da lane, mas durante o streaming só a última muda.
+ */
+export function memoizeMessageText(fn: (text: string) => string): (m: { text: string }) => string {
+  const cache = new WeakMap<object, { raw: string; out: string }>();
+  return (m) => {
+    const hit = cache.get(m);
+    if (hit && hit.raw === m.text) return hit.out;
+    const out = fn(m.text);
+    cache.set(m, { raw: m.text, out });
+    return out;
+  };
+}
+
+/** Texto sanitizado de uma mensagem do assistente, memoizado por mensagem. */
+export const sanitizedMessageText = memoizeMessageText(sanitizeAssistantText);
+
+// Mensagens em streaming cujo texto atual já foi verificado como livre de
+// marcadores de envelope, com a cauda necessária para checar só a emenda.
+const markerFreeStream = new WeakMap<object, { text: string; tail: string }>();
+
+/**
+ * Equivale a sanitizeAssistantText(m.text + chunk) para um chunk de streaming,
+ * sem reprocessar a resposta inteira a cada token (que era O(N²) por resposta):
+ * enquanto nem o texto acumulado nem a emenda com o chunk contêm um marcador
+ * de envelope, a sanitização é a identidade e basta concatenar. Qualquer
+ * marcador cai no caminho completo.
+ */
+export function appendSanitizedChunk(m: { text: string }, chunk: string): string {
+  const prev = m.text;
+  let known = markerFreeStream.get(m);
+  if (!known || known.text !== prev) {
+    known = hasEnvelopeMarker(prev) ? undefined : { text: prev, tail: prev.slice(-(ENVELOPE_MARKER_MAX_LEN - 1)) };
+  }
+  if (known) {
+    const seam = known.tail + chunk;
+    if (!hasEnvelopeMarker(seam)) {
+      const next = prev + chunk;
+      markerFreeStream.set(m, { text: next, tail: seam.slice(-(ENVELOPE_MARKER_MAX_LEN - 1)) });
+      return next;
+    }
+  }
+  markerFreeStream.delete(m);
+  return sanitizeAssistantText(prev + chunk);
+}
+
 export interface TimelineSourceMessage {
   id: string;
   kind: ChatMessage["kind"] | string;
@@ -153,6 +221,7 @@ export type TimelineItem<T extends TimelineSourceMessage> =
 export function groupConversationItems<T extends TimelineSourceMessage>(
   messages: T[],
   running: boolean,
+  cleanText: (m: { text: string }) => string = sanitizedMessageText,
 ): Array<TimelineItem<T>> {
   const items: Array<TimelineItem<T>> = [];
   let buf: T[] = [];
@@ -171,7 +240,8 @@ export function groupConversationItems<T extends TimelineSourceMessage>(
 
   const visibleMessages = messages.filter((m) => {
     if (m.kind !== "chief") return true;
-    const cleaned = sanitizeAssistantText(m.text).trim();
+    // Memoizado por mensagem: só a que mudou desde o último flush é re-sanitizada.
+    const cleaned = cleanText(m).trim();
     const hasImages = Array.isArray(m.images) && m.images.length > 0;
     return cleaned.length > 0 || hasImages;
   });

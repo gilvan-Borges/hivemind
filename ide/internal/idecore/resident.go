@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/adk/v2/model"
 
@@ -42,6 +43,7 @@ type ResidentManager struct {
 	boundKind      string
 	lastError      string
 	eventTriggers  bool
+	lastFileWake   time.Time // último despertar por evento "arquivo" (ver NoteHostEvent).
 	cancel         context.CancelFunc
 	turnSeq        uint64
 	detectorSeen   map[string]struct{}
@@ -180,6 +182,9 @@ func (m *ResidentManager) IsOrbEnabled() bool {
 	return m.enabled
 }
 
+// residentFileWakeMinInterval espaça os despertares por mudança de arquivo.
+const residentFileWakeMinInterval = 3 * time.Second
+
 // NoteHostEvent records an opt-in wake. It never starts a turn or a tool.
 func (m *ResidentManager) NoteHostEvent(kind string) {
 	if m == nil {
@@ -193,8 +198,20 @@ func (m *ResidentManager) NoteHostEvent(kind string) {
 	m.mu.Lock()
 	enabled := m.enabled
 	on := m.eventTriggers
+	throttled := false
+	if enabled && on && kind == "arquivo" {
+		// O watcher chama isto a cada lote (até ~4/s enquanto um agente ou
+		// build grava arquivos) e cada despertar lê do disco a lista de
+		// projetos e as specs de loops — na goroutine do watcher.
+		now := time.Now()
+		if !m.lastFileWake.IsZero() && now.Sub(m.lastFileWake) < residentFileWakeMinInterval {
+			throttled = true
+		} else {
+			m.lastFileWake = now
+		}
+	}
 	m.mu.Unlock()
-	if !enabled || !on {
+	if !enabled || !on || throttled {
 		return
 	}
 	m.wakeLoops(kind)

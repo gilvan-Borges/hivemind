@@ -97,7 +97,7 @@ func ValidateRoutine(rt Routine) (Routine, error) {
 		return Routine{}, fmt.Errorf("rotina não aceita comando de shell")
 	}
 	if rt.Timezone != "" {
-		if _, err := time.LoadLocation(rt.Timezone); err != nil {
+		if _, err := loadZone(rt.Timezone); err != nil {
 			return Routine{}, fmt.Errorf("fuso inválido")
 		}
 	}
@@ -184,6 +184,77 @@ func SetRoutineEnabled(baseDir, id string, enabled bool) error {
 	return writeRoutines(baseDir, list)
 }
 
+// zoneCache guarda os fusos já carregados: time.LoadLocation relê a base de
+// fusos do disco a cada chamada.
+var zoneCache sync.Map // nome -> *time.Location
+
+func loadZone(name string) (*time.Location, error) {
+	if v, ok := zoneCache.Load(name); ok {
+		return v.(*time.Location), nil
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, err
+	}
+	zoneCache.Store(name, loc)
+	return loc, nil
+}
+
+func (rt Routine) location() *time.Location {
+	if rt.Timezone != "" {
+		if loc, err := loadZone(rt.Timezone); err == nil {
+			return loc
+		}
+	}
+	return time.Local
+}
+
+const routineDayLayout = "2006-01-02"
+
+// cappedOn reports whether the routine already used every turn of that day.
+func (rt Routine) cappedOn(day string) bool {
+	return rt.Day == day && rt.DayTurns >= maxRoutineTurnsPerDay
+}
+
+// nextRun é o próximo disparo da rotina; no passado quando ela está atrasada.
+// first é a referência de uma rotina que nunca disparou. Quando o último dia
+// ativo bateu o teto, os horários restantes daquele dia são descartados: a
+// contagem recomeça na primeira ocorrência do dia local seguinte.
+func (rt Routine) nextRun(loc *time.Location, first time.Time) (time.Time, error) {
+	from := rt.LastFired
+	if from.IsZero() {
+		from = first
+	}
+	if rt.cappedOn(rt.Day) {
+		if start, ok := startOfNextDay(rt.Day, loc); ok {
+			if eve := start.Add(-time.Minute); eve.After(from) {
+				from = eve
+			}
+		}
+	}
+	return NextCron(rt.Expr, loc, from)
+}
+
+// startOfNextDay devolve o primeiro instante do dia seguinte a day em loc.
+func startOfNextDay(day string, loc *time.Location) (time.Time, bool) {
+	d, err := time.ParseInLocation(routineDayLayout, day, time.UTC)
+	if err != nil {
+		return time.Time{}, false
+	}
+	t := time.Date(d.Year(), d.Month(), d.Day()+1, 0, 0, 0, 0, loc)
+	// Onde o horário de verão começa à meia-noite, 00:00 não existe e
+	// time.Date pode cair ainda no dia anterior. O limite de dois dias evita um
+	// laço infinito com uma data absurda em routines.json (depois de 9999 a
+	// comparação de texto deixa de valer).
+	for i := 0; i < 96; i++ {
+		if t.Format(routineDayLayout) > day {
+			return t, true
+		}
+		t = t.Add(30 * time.Minute)
+	}
+	return time.Time{}, false
+}
+
 // ClaimDue marks at most one enabled routine whose next fire is at or before now.
 // A second call with the same now returns nothing. The daily cap is 20 turns.
 func ClaimDue(baseDir string, now time.Time) (Routine, bool, error) {
@@ -200,26 +271,12 @@ func ClaimDue(baseDir string, now time.Time) (Routine, bool, error) {
 		if !rt.Enabled {
 			continue
 		}
-		loc := time.Local
-		if rt.Timezone != "" {
-			if l, err := time.LoadLocation(rt.Timezone); err == nil {
-				loc = l
-			}
-		}
-		from := rt.LastFired
-		if from.IsZero() {
-			from = now.Add(-time.Minute)
-		}
-		next, err := NextCron(rt.Expr, loc, from)
-		if err != nil || next.After(now) {
+		loc := rt.location()
+		if rt.cappedOn(now.In(loc).Format(routineDayLayout)) {
 			continue
 		}
-		day := now.In(loc).Format("2006-01-02")
-		turns := rt.DayTurns
-		if rt.Day != day {
-			turns = 0
-		}
-		if turns >= maxRoutineTurnsPerDay {
+		next, err := rt.nextRun(loc, now.Add(-time.Minute))
+		if err != nil || next.After(now) {
 			continue
 		}
 		if picked < 0 || next.Before(pickedAt) {
@@ -230,13 +287,7 @@ func ClaimDue(baseDir string, now time.Time) (Routine, bool, error) {
 	if picked < 0 {
 		return Routine{}, false, nil
 	}
-	loc := time.Local
-	if list[picked].Timezone != "" {
-		if l, err := time.LoadLocation(list[picked].Timezone); err == nil {
-			loc = l
-		}
-	}
-	day := now.In(loc).Format("2006-01-02")
+	day := now.In(list[picked].location()).Format(routineDayLayout)
 	if list[picked].Day != day {
 		list[picked].DayTurns = 0
 		list[picked].Day = day
@@ -321,8 +372,16 @@ func NewScheduler(baseDir string, onFire func(Routine)) *Scheduler {
 	return &Scheduler{BaseDir: baseDir, OnFire: onFire, Now: time.Now}
 }
 
+// claimRetryDelay espaça a nova tentativa quando não dá para gravar o disparo
+// (disco cheio, por exemplo): a rotina continua vencida até conseguir.
+const claimRetryDelay = time.Minute
+
 // Arm recomputes the next timer from disk. No routines means no timer.
 func (s *Scheduler) Arm() {
+	s.arm(time.Second)
+}
+
+func (s *Scheduler) arm(minDelay time.Duration) {
 	if s == nil {
 		return
 	}
@@ -340,8 +399,8 @@ func (s *Scheduler) Arm() {
 		return
 	}
 	d := when.Sub(s.now())
-	if d < time.Second {
-		d = time.Second
+	if d < minDelay {
+		d = minDelay
 	}
 	s.timer = time.AfterFunc(d, s.fire)
 }
@@ -379,17 +438,10 @@ func (s *Scheduler) nextLocked() (time.Time, bool) {
 		if !rt.Enabled {
 			continue
 		}
-		loc := time.Local
-		if rt.Timezone != "" {
-			if l, err := time.LoadLocation(rt.Timezone); err == nil {
-				loc = l
-			}
-		}
-		from := rt.LastFired
-		if from.IsZero() {
-			from = now
-		}
-		next, err := NextCron(rt.Expr, loc, from)
+		// Uma rotina atrasada continua no passado de propósito (dispara já);
+		// a que bateu o teto do dia só volta a contar no dia seguinte. Antes
+		// ela também ficava no passado e o timer acordava a cada segundo.
+		next, err := rt.nextRun(rt.location(), now)
 		if err != nil {
 			continue
 		}
@@ -403,7 +455,11 @@ func (s *Scheduler) nextLocked() (time.Time, bool) {
 
 func (s *Scheduler) fire() {
 	rt, ok, err := ClaimDue(s.BaseDir, s.now())
-	if err == nil && ok && s.OnFire != nil {
+	if err != nil {
+		s.arm(claimRetryDelay)
+		return
+	}
+	if ok && s.OnFire != nil {
 		s.OnFire(rt)
 	}
 	s.Arm()

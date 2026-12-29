@@ -135,15 +135,45 @@ func OpenLocalFile(workspace, rawPath string) error {
 	if info.IsDir() {
 		return fmt.Errorf("caminho é um diretório")
 	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", "", abs)
-	case "darwin":
-		cmd = exec.Command("open", abs)
-	default:
-		cmd = exec.Command("xdg-open", abs)
+	if !isOpenableLocalExt(abs) {
+		return fmt.Errorf("tipo de arquivo não suportado para abertura externa: %s", strings.ToLower(filepath.Ext(abs)))
 	}
+	name, args := localOpenCommand(runtime.GOOS, abs)
+	cmd := exec.Command(name, args...)
 	procx.HideWindow(cmd)
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// Recolhe o processo lançador (xdg-open/open/rundll32) para não deixar zumbi.
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// isOpenableLocalExt limita a abertura externa a documentos passivos. O caminho
+// vem de links no texto do modelo, e o "abrir com o app padrão" do SO executa
+// scripts e binários (.js/.vbs/.hta/.bat/.exe/.lnk...) — esses nunca passam.
+func isOpenableLocalExt(abs string) bool {
+	switch strings.ToLower(filepath.Ext(abs)) {
+	case ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return true
+	default:
+		return false
+	}
+}
+
+// localOpenCommand monta o comando que abre abs com o aplicativo padrão.
+//
+// No Windows NÃO passa por cmd.exe: com `cmd /c start "" <caminho>`, um nome de
+// arquivo sem espaços contendo & | ^ % (ex.: "relatorio&calc&.pdf" num repositório
+// clonado) não é posto entre aspas pelo Go e o cmd o interpreta como comandos.
+// rundll32 recebe o caminho como argumento único, sem interpretação de shell.
+func localOpenCommand(goos, abs string) (string, []string) {
+	switch goos {
+	case "windows":
+		return "rundll32.exe", []string{"url.dll,FileProtocolHandler", abs}
+	case "darwin":
+		return "open", []string{abs}
+	default:
+		return "xdg-open", []string{abs}
+	}
 }

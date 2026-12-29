@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gilvan-Borges/HiveMind/internal/shellx"
@@ -27,6 +28,16 @@ const (
 	DefaultMaxMemoryBytes = 1024 * 1024 * 1024
 	// DefaultMaxProcesses caps active child processes in Windows Job Objects.
 	DefaultMaxProcesses = 16
+
+	// probeTTL é por quanto tempo um probe "disponível" é reaproveitado. Sem o
+	// cache, cada comando refazia o probe (no Linux, um processo bwrap a mais).
+	probeTTL = 60 * time.Second
+	// probeRetryTTL vale para o probe "indisponível": curto, para que uma
+	// sandbox recém-instalada seja percebida logo.
+	probeRetryTTL = 5 * time.Second
+	// waitDelay limita a espera pelos pipes de stdout/stderr depois que o
+	// processo da sandbox foi encerrado por timeout ou cancelamento.
+	waitDelay = 3 * time.Second
 )
 
 // ProbeResult describes OS sandbox availability on the current host.
@@ -53,11 +64,11 @@ type Options struct {
 
 // Result captures the outcome of a sandboxed command execution.
 type Result struct {
-	ExitCode int
-	Stdout   string
-	Stderr   string
-	Duration time.Duration
-	TimedOut bool
+	ExitCode  int
+	Stdout    string
+	Stderr    string
+	Duration  time.Duration
+	TimedOut  bool
 	Mechanism string
 }
 
@@ -75,9 +86,51 @@ func NewOSRunner() *OSRunner {
 	return &OSRunner{}
 }
 
-// Probe inspects host support for the native OS sandbox.
+// Probe inspects host support for the native OS sandbox. O resultado é
+// memoizado no processo (probeTTL / probeRetryTTL) e compartilhado por todos os
+// OSRunner, já que os chamadores criam um runner por comando.
 func (r *OSRunner) Probe() ProbeResult {
-	return probePlatform()
+	return cachedProbe()
+}
+
+// probeFunc e probeNow são trocados nos testes.
+var (
+	probeFunc = probePlatform
+	probeNow  = time.Now
+)
+
+var probeCache struct {
+	sync.Mutex
+	result  ProbeResult
+	expires time.Time
+	valid   bool
+}
+
+// cachedProbe devolve o último probe enquanto ele não expira. O mutex fica
+// preso durante o probe, então chamadas concorrentes esperam um único probe em
+// vez de dispararem um processo cada.
+func cachedProbe() ProbeResult {
+	probeCache.Lock()
+	defer probeCache.Unlock()
+	if probeCache.valid && probeNow().Before(probeCache.expires) {
+		return probeCache.result
+	}
+	res := probeFunc()
+	ttl := probeTTL
+	if !res.Available {
+		ttl = probeRetryTTL
+	}
+	probeCache.result = res
+	probeCache.expires = probeNow().Add(ttl)
+	probeCache.valid = true
+	return res
+}
+
+// resetProbeCache descarta o probe memoizado.
+func resetProbeCache() {
+	probeCache.Lock()
+	probeCache.valid = false
+	probeCache.Unlock()
 }
 
 // Run executes opts.Argv inside the OS sandbox or fails closed.
