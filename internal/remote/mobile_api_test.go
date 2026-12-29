@@ -105,6 +105,7 @@ func TestHealthReportsTransportAndOpenProject(t *testing.T) {
 func TestActivityEventAndMobileRoutes(t *testing.T) {
 	hub := NewHub()
 	controls := &stubControls{commit: "ok", prURL: "https://example.com/pull/1", routines: []RoutineInfo{{ID: "r1", Expr: "0 9 * * *", Text: "bom dia", Enabled: true}}}
+	hub.RegisterProject("/tmp/acme", "acme", "", "", "")
 	srv := NewServer(hub, controls, Config{})
 	ch, unsub := hub.Subscribe()
 	defer unsub()
@@ -138,7 +139,9 @@ func TestActivityEventAndMobileRoutes(t *testing.T) {
 
 func TestLoopRoutesListAndStop(t *testing.T) {
 	controls := &stubControls{loops: []LoopInfo{{ID: "fix-auth", Status: "running", Iteration: 2, LastVerdict: "continue"}}}
-	srv := NewServer(NewHub(), controls, Config{})
+	hub := NewHub()
+	hub.RegisterProject("/tmp/acme", "acme", "", "", "")
+	srv := NewServer(hub, controls, Config{})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/loops?workspace=/tmp/acme", nil)
 	req = srv.AttachLocal(req)

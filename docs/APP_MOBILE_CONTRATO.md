@@ -24,6 +24,8 @@ Voz não entra neste contrato.
 
 ## Projetos e modo Full
 
+O `workspace` de qualquer rota precisa ser um projeto deste computador: aberto na IDE, da lista de recentes, ou o que o `hivemind serve` recebeu ao iniciar. Outra pasta responde 404.
+
 `GET /api/v1/projects`
 
 Cada item ganha `permissionMode` quando a IDE está no processo (`governed`, `auto_edit` ou `full_access`). `runningLanes` e `pendingApprovals` continuam.
