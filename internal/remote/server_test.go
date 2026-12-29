@@ -100,6 +100,13 @@ func (f *fakeDeps) AutoReviewPoll(workspace string) AutoReviewStatus {
 	return f.arStatus
 }
 
+// hubWithTestProjects conhece as pastas fictícias que os testes usam.
+func hubWithTestProjects() *Hub {
+	hub := NewHub()
+	hub.SetRecentWorkspaces(func() []string { return []string{"w", "C:/repo", "/srv/acme/app-mobile"} })
+	return hub
+}
+
 func newTestServer(t *testing.T) (*Server, *Hub, *fakeDeps, *lanSession) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "remote-bridge.json")
@@ -107,7 +114,7 @@ func newTestServer(t *testing.T) (*Server, *Hub, *fakeDeps, *lanSession) {
 	if err != nil {
 		t.Fatalf("LoadConfigFrom: %v", err)
 	}
-	hub := NewHub()
+	hub := hubWithTestProjects()
 	deps := &fakeDeps{cancelResult: true, resolveOK: true}
 	srv := NewServer(hub, deps, cfg)
 	srv.configPath = path

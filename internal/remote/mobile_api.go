@@ -43,7 +43,11 @@ func (s *Server) handleSessionRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "workspace e sessionId obrigatórios")
 		return
 	}
-	if err := c.MarkSessionRead(r.Context(), req.Workspace, req.SessionID); err != nil {
+	ws, ok := s.knownWorkspace(w, req.Workspace)
+	if !ok {
+		return
+	}
+	if err := c.MarkSessionRead(r.Context(), ws, req.SessionID); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -71,21 +75,25 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "workspace e sessionId ou laneId obrigatórios")
 		return
 	}
-	if s.hub != nil && s.hub.ConversationBusy(req.Workspace, req.SessionID, req.LaneID) {
+	ws, ok := s.knownWorkspace(w, req.Workspace)
+	if !ok {
+		return
+	}
+	if s.hub != nil && s.hub.ConversationBusy(ws, req.SessionID, req.LaneID) {
 		writeErr(w, http.StatusConflict, "a equipe ainda está em execução")
 		return
 	}
 	if req.SessionID != "" {
-		if err := c.DeleteSession(r.Context(), req.Workspace, req.SessionID); err != nil {
+		if err := c.DeleteSession(r.Context(), ws, req.SessionID); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		if s.hub != nil {
-			s.hub.ClearSession(req.Workspace, req.SessionID)
+			s.hub.ClearSession(ws, req.SessionID)
 		}
 	}
 	if s.hub != nil && req.LaneID != "" {
-		s.hub.DropIdleLane(req.Workspace, req.LaneID)
+		s.hub.DropIdleLane(ws, req.LaneID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
@@ -107,7 +115,11 @@ func (s *Server) handleProjectPermission(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "workspace e permissionMode obrigatórios")
 		return
 	}
-	if err := c.SetPermissionMode(req.Workspace, req.PermissionMode); err != nil {
+	ws, ok := s.knownWorkspace(w, req.Workspace)
+	if !ok {
+		return
+	}
+	if err := c.SetPermissionMode(ws, req.PermissionMode); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -132,7 +144,11 @@ func (s *Server) handleGitCommit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "workspace e message obrigatórios")
 		return
 	}
-	out, err := c.Commit(r.Context(), req.Workspace, req.Message, req.Push)
+	ws, ok := s.knownWorkspace(w, req.Workspace)
+	if !ok {
+		return
+	}
+	out, err := c.Commit(r.Context(), ws, req.Message, req.Push)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -159,7 +175,11 @@ func (s *Server) handleGitPR(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "workspace e title obrigatórios")
 		return
 	}
-	url, err := c.OpenPullRequest(r.Context(), req.Workspace, req.Title, req.Body, req.BaseBranch)
+	ws, ok := s.knownWorkspace(w, req.Workspace)
+	if !ok {
+		return
+	}
+	url, err := c.OpenPullRequest(r.Context(), ws, req.Title, req.Body, req.BaseBranch)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -201,6 +221,10 @@ func (s *Server) handleLoops(w http.ResponseWriter, r *http.Request) {
 	ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
 	if ws == "" {
 		writeErr(w, http.StatusBadRequest, "workspace obrigatório")
+		return
+	}
+	ws, ok = s.knownWorkspace(w, ws)
+	if !ok {
 		return
 	}
 	if id := strings.TrimSpace(r.URL.Query().Get("id")); id != "" {
@@ -252,7 +276,11 @@ func (s *Server) loopAction(w http.ResponseWriter, r *http.Request, fn func(Loop
 		writeErr(w, http.StatusBadRequest, "workspace e id obrigatórios")
 		return
 	}
-	if err := fn(c, req.Workspace, req.ID); err != nil {
+	ws, ok := s.knownWorkspace(w, req.Workspace)
+	if !ok {
+		return
+	}
+	if err := fn(c, ws, req.ID); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
