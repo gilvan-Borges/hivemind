@@ -10,6 +10,7 @@ import {
   mapMoodToStrikerState,
   type HiveStrikerPalette,
 } from "./hivestriker";
+import { withRest } from "./rest";
 
 export interface OrbNoticeItem {
   id: string;
@@ -90,7 +91,7 @@ export interface OrbAgentConfig {
 
 export type OrbTab = "chat" | "avisos" | "agente";
 
-interface MascotLifeController {
+export interface MascotLifeController {
   tapNow(): void;
   celebrateNow(): void;
   destroy(): void;
@@ -598,7 +599,7 @@ export function mountOrbWindow(): void {
       const collapsedEl = host.querySelector<HTMLElement>(".orb-collapsed");
       const mascotEl = host.querySelector<HTMLElement>("#hivemind-mascot");
       if (mascotEl) {
-        life = attachMascotLife(mascotEl, cfg.mascot);
+        life = withRest(mascotEl, attachMascotLife(mascotEl, cfg.mascot));
       }
       if (collapsedEl && mascotEl) {
         let clickTimer = 0;
