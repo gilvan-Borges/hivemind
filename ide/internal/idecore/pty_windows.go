@@ -53,10 +53,6 @@ func packCoord(cols, rows int) uintptr {
 	return uintptr(uint32(uint16(cols)) | (uint32(uint16(rows)) << 16))
 }
 
-func startNativePTY(workspace string, cols, rows int) (*ptySession, error) {
-	return startNativePTYWithEnv(workspace, cols, rows, nil)
-}
-
 func startNativePTYWithEnv(workspace string, cols, rows int, extraEnv map[string]string) (*ptySession, error) {
 	if err := procCreatePseudoConsole.Find(); err != nil {
 		return nil, fmt.Errorf("Windows ConPTY indisponível nesta versão do sistema: %w", err)

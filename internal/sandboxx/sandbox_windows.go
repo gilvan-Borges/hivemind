@@ -59,7 +59,6 @@ var (
 
 	procCreateAppContainerProfile             = modUserenv.NewProc("CreateAppContainerProfile")
 	procDeriveAppContainerSidFromName         = modUserenv.NewProc("DeriveAppContainerSidFromAppContainerName")
-	procFreeSid                               = modAdvapi32.NewProc("FreeSid")
 	procGetNamedSecurityInfoW                 = modAdvapi32.NewProc("GetNamedSecurityInfoW")
 	procSetEntriesInAclW                      = modAdvapi32.NewProc("SetEntriesInAclW")
 	procSetNamedSecurityInfoW                 = modAdvapi32.NewProc("SetNamedSecurityInfoW")

@@ -154,10 +154,6 @@ func approverWithReader(cmd *cobra.Command, settings team.Settings, yes bool, sh
 	}
 }
 
-func confirmer(cmd *cobra.Command, settings team.Settings, yes bool) shellx.Confirmer {
-	return confirmerWithReader(cmd, settings, yes, nil, nil)
-}
-
 func confirmerWithReader(cmd *cobra.Command, settings team.Settings, yes bool, sharedReader *bufio.Reader, sharedMu *sync.Mutex) shellx.Confirmer {
 	var localMu sync.Mutex
 	mu := sharedMu

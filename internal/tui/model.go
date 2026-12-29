@@ -138,7 +138,6 @@ type model struct {
 	pickItems     []string
 	slashSel      int
 	atSel         int
-	atQuery       string
 	pending       string
 	approvalReply chan bool
 }

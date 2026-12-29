@@ -147,16 +147,11 @@ func isGeneratedOrLockfile(filename string) bool {
 	return false
 }
 
-// buildPreHydratedPRDossier fetches PR metadata, reviews, comments, CI status, and
+// buildPreHydratedPRDossierWithHead fetches PR metadata, reviews, comments, CI status, and
 // prioritized diff patches in parallel in Go (<400ms, 0 tool-call round-trips) and
-// formats a Turn-1 review dossier. It also reports whether the PR is authored by the
-// currently authenticated GitHub user (isOwnPR) and whether every non-generated file's
-// patch fit completely inside the dossier (allPatchesComplete).
-func buildPreHydratedPRDossier(parentCtx context.Context, gh githubx.Client, prNum int) (dossier string, isOwnPR bool, allPatchesComplete bool) {
-	d, _, own, all := buildPreHydratedPRDossierWithHead(parentCtx, gh, prNum)
-	return d, own, all
-}
-
+// formats a Turn-1 review dossier. It also reports the PR head ref, whether the PR is
+// authored by the currently authenticated GitHub user (isOwnPR) and whether every
+// non-generated file's patch fit completely inside the dossier (allPatchesComplete).
 func buildPreHydratedPRDossierWithHead(parentCtx context.Context, gh githubx.Client, prNum int) (dossier string, headRef string, isOwnPR bool, allPatchesComplete bool) {
 	if gh == nil || !gh.Enabled() || prNum <= 0 {
 		return "", "", false, false

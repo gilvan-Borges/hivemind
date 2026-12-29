@@ -94,8 +94,7 @@ func TestServeHostApprovalGateResolvesFromDeps(t *testing.T) {
 	host := newServeHost(hub)
 
 	type result struct {
-		ok  bool
-		err error
+		ok bool
 	}
 	resCh := make(chan result, 1)
 	go func() {
