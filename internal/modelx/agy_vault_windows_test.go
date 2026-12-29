@@ -254,9 +254,26 @@ func TestAgyOAuthRejectsReturnFromAnotherLogin(t *testing.T) {
 		}
 	}
 
-	CancelAgyOAuthLogin("")
-	exchanges.Store(0)
-	if _, err := SubmitAgyOAuthCode(callback+"?code=4/0Aoutro&state=", ""); err == nil || exchanges.Load() != 0 {
-		t.Fatalf("sem login em andamento a URL foi aceita: %v", err)
+	// Concluído ou cancelado o login, o state dele deixa de valer.
+	for name, finish := range map[string]func(){
+		"concluído": shutdownPendingAgyServer,
+		"cancelado": func() { CancelAgyOAuthLogin("") },
+	} {
+		authURL, err := startAgyLoopbackOAuthFlow(nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := url.Parse(authURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finish()
+		exchanges.Store(0)
+		for _, st := range []string{"", parsed.Query().Get("state")} {
+			pasted := parsed.Query().Get("redirect_uri") + "?code=4/0Aoutro&state=" + url.QueryEscape(st)
+			if _, err := SubmitAgyOAuthCode(pasted, ""); err == nil || exchanges.Load() != 0 {
+				t.Errorf("login %s: a URL com state %q foi aceita: %v", name, st, err)
+			}
+		}
 	}
 }

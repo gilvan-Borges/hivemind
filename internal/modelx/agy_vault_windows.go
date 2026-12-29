@@ -681,6 +681,7 @@ func shutdownPendingAgyServer() {
 	pendingAgyLoginMu.Lock()
 	srv := pendingAgyServer
 	pendingAgyServer = nil
+	pendingAgyState = ""
 	pendingAgyActive = false
 	pendingAgyBackupBlob = nil
 	pendingAgyLoginMu.Unlock()
