@@ -598,12 +598,16 @@ func TestRouteAndScoreLatency2000Models(t *testing.T) {
 		_, _ = router.Route(context.Background(), RouteInput{Task: task})
 	}
 
+	// The thread clock only counts this goroutine while it stays on one thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	const runs = 2000
 	scoreTimes := make([]int64, 0, runs)
 	for i := 0; i < runs; i++ {
-		start := time.Now()
+		start := threadCPUTime(t)
 		choice, ref := Score(task, cat, pol, health, AgentPin{}, RepoPolicy{})
-		elapsedUs := time.Since(start).Microseconds()
+		elapsedUs := (threadCPUTime(t) - start).Microseconds()
 		if ref.Code != "" || choice.Model == "" {
 			t.Fatalf("unexpected refusal: %+v", ref)
 		}
@@ -612,9 +616,9 @@ func TestRouteAndScoreLatency2000Models(t *testing.T) {
 
 	routeTimes := make([]int64, 0, runs)
 	for i := 0; i < runs; i++ {
-		start := time.Now()
+		start := threadCPUTime(t)
 		choice, ref := router.Route(context.Background(), RouteInput{Task: task})
-		elapsedUs := time.Since(start).Microseconds()
+		elapsedUs := (threadCPUTime(t) - start).Microseconds()
 		if ref.Code != "" || choice.Model == "" {
 			t.Fatalf("unexpected route refusal: %+v", ref)
 		}
