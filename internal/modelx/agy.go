@@ -695,10 +695,6 @@ func SaveRequestImages(dir string, req *model.LLMRequest) ([]SavedImage, error) 
 	return saved, nil
 }
 
-func buildAgyPrompt(req *model.LLMRequest, decls []toolDecl) string {
-	return BuildAgyPromptWithImages(req, decls, nil)
-}
-
 // BuildAgyPromptWithImages formats the headless prompt, referencing any saved image files.
 func BuildAgyPromptWithImages(req *model.LLMRequest, decls []toolDecl, images []SavedImage) string {
 	var b strings.Builder
@@ -846,13 +842,6 @@ func localAppDataAgy() string {
 		return ""
 	}
 	return filepath.Join(root, "agy", "bin", "agy.exe")
-}
-
-// invokeAgy starts agy and drains stdout and stderr before any stdin write.
-// A broken pipe on that write is ignored: the process often exits first when
-// it rejects the command, and the real exit code plus stderr are what matter.
-func invokeAgy(ctx context.Context, bin, dir string, args []string, stdinText string) (string, string, int, error) {
-	return invokeAgyWithEnv(ctx, bin, dir, args, stdinText, nil, false)
 }
 
 func invokeAgyWithEnv(ctx context.Context, bin, dir string, args []string, stdinText string, extraEnv map[string]string, isolate bool) (string, string, int, error) {

@@ -152,8 +152,6 @@ func TestSpillTextFailClosedWithoutStore(t *testing.T) {
 	}
 }
 
-type ctxlessTool struct{ name string }
-
 func TestAfterToolCallbackSpillsLargeResult(t *testing.T) {
 	root := t.TempDir()
 	store := NewStore(root)
