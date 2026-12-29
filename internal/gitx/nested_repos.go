@@ -277,7 +277,7 @@ func PrepareNestedWorktrees(ctx context.Context, g Git, workspaceRoot, parentWT,
 
 		subBranch := resolveUniqueNestedBranch(ctx, g, nr.RepoDir, targetBranch, subWT)
 		if preserveExisting && !g.BranchExists(ctx, nr.RepoDir, subBranch) {
-			_, _ = g.Run(ctx, nr.RepoDir, "fetch", "origin", subBranch+":"+subBranch)
+			_ = runFetch(ctx, g, nr.RepoDir, "origin", subBranch+":"+subBranch)
 		}
 
 		var wtErr error

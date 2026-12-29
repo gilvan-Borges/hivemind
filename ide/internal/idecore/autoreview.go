@@ -95,9 +95,36 @@ func NewAutoReviewManager(sessions *SessionManager, emit func(AutoReviewStatus))
 		if m.sessions == nil {
 			return orchestrator.Result{}, fmt.Errorf("session manager indisponível")
 		}
-		return m.sessions.RunAutoReviewTurn(ctx, AutoReviewLaneID, workspace, reviewRoot, teamName, objective)
+		return withReviewLimit(ctx, autoReviewMaxDuration, func(ctx context.Context) (orchestrator.Result, error) {
+			return m.sessions.RunAutoReviewTurn(ctx, AutoReviewLaneID, workspace, reviewRoot, teamName, objective)
+		})
 	}
 	return m
+}
+
+// autoReviewMaxDuration limita uma revisão automática. Ninguém está olhando para
+// ela, então um modelo ou comando travado seguraria a fila de PRs até a IDE
+// fechar.
+const autoReviewMaxDuration = time.Hour
+
+// withReviewLimit roda run com limite de tempo e troca o erro genérico de prazo
+// por uma mensagem que faz sentido no histórico de revisões.
+func withReviewLimit(ctx context.Context, limit time.Duration, run func(context.Context) (orchestrator.Result, error)) (orchestrator.Result, error) {
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	res, err := run(limited)
+	if err != nil && ctx.Err() == nil && limited.Err() == context.DeadlineExceeded {
+		err = fmt.Errorf("a revisão passou do limite de %s e foi interrompida: %w", limit, err)
+	}
+	return res, err
+}
+
+// fetchForReview busca ref com o mesmo limite das demais operações de rede do git.
+func fetchForReview(ctx context.Context, repoDir, ref string) error {
+	fetchCtx, cancel := context.WithTimeout(ctx, ResolveGitTimeout(0))
+	defer cancel()
+	_, err := runGit(fetchCtx, repoDir, "fetch", "--no-tags", "origin", ref)
+	return err
 }
 
 func autoReviewWorkspaceKey(workspace string) string {
@@ -232,12 +259,12 @@ func PrepareEphemeralPRWorktree(ctx context.Context, workspaceDir string, pr Pro
 
 	ref := ""
 	if pr.Number > 0 {
-		if _, err := runGit(ctx, repoDir, "fetch", "--no-tags", "origin", fmt.Sprintf("pull/%d/head", pr.Number)); err == nil {
+		if err := fetchForReview(ctx, repoDir, fmt.Sprintf("pull/%d/head", pr.Number)); err == nil {
 			ref = "FETCH_HEAD"
 		}
 	}
 	if head := gitx.SafeRemoteRef(pr.HeadRef); ref == "" && head != "" {
-		if _, err := runGit(ctx, repoDir, "fetch", "--no-tags", "origin", head); err == nil {
+		if err := fetchForReview(ctx, repoDir, head); err == nil {
 			ref = "FETCH_HEAD"
 		} else if _, err := runGit(ctx, repoDir, "rev-parse", "--verify", "origin/"+head); err == nil {
 			ref = "origin/" + head
