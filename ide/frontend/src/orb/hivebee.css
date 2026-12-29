@@ -139,11 +139,13 @@
 .mascot-shell.mascot-bee[data-state="error"] .expr-sweat { opacity: 1; animation: mcSweatDrop 1.6s ease-in infinite; }
 .mascot-shell.mascot-bee[data-state="error"] .fx-error-badge { opacity: 1; animation: mcErrorBadgePulse 0.85s ease-in-out infinite; }
 .mascot-shell.mascot-bee[data-state="error"] .fx-error-ring { transform-origin: 170px 44px; animation: mcBadgeRingPing 1.0s cubic-bezier(0.15, 0.8, 0.3, 1) infinite; }
-.mascot-bee .fx-hex-p1 { animation: mcHexFloat 1.9s ease-out infinite; }
-.mascot-bee .fx-hex-p2 { animation: mcHexFloat 1.9s ease-out 0.62s infinite; }
-.mascot-bee .fx-hex-p3 { animation: mcHexFloat 1.9s ease-out 1.24s infinite; }
-.mascot-bee .fx-orbit-ring { transform-origin: 110px 98px; animation: mcOrbitSpin 3.4s linear infinite; }
-.mascot-bee .fx-orbit-ring-rev { transform-origin: 110px 104px; animation: mcOrbitSpinRev 4.6s linear infinite; }
+.mascot-shell.mascot-bee[data-state="working"] .fx-hex-p1 { animation: mcHexFloat 1.9s ease-out infinite; }
+.mascot-shell.mascot-bee[data-state="working"] .fx-hex-p2 { animation: mcHexFloat 1.9s ease-out 0.62s infinite; }
+.mascot-shell.mascot-bee[data-state="working"] .fx-hex-p3 { animation: mcHexFloat 1.9s ease-out 1.24s infinite; }
+.mascot-bee .fx-orbit-ring { transform-origin: 110px 98px; }
+.mascot-bee .fx-orbit-ring-rev { transform-origin: 110px 104px; }
+.mascot-shell.mascot-bee:is([data-state="notify"], [data-state="working"]) .fx-orbit-ring { animation: mcOrbitSpin 3.4s linear infinite; }
+.mascot-shell.mascot-bee:is([data-state="notify"], [data-state="working"]) .fx-orbit-ring-rev { animation: mcOrbitSpinRev 4.6s linear infinite; }
 
 @keyframes mcClickHop { 0% { transform: translateY(0) scale(1); } 25% { transform: translateY(3px) scale(1.09, 0.91); } 55% { transform: translateY(-16px) scale(0.95, 1.06); } 82% { transform: translateY(2px) scale(1.04, 0.96); } 100% { transform: translateY(0) scale(1); } }
 @keyframes mcCelebrateSpin { 0% { transform: translateY(0) scale(1) rotate(0); } 18% { transform: translateY(4px) scale(1.12, 0.86) rotate(-6deg); } 52% { transform: translateY(-26px) scale(1.04, 1.06) rotate(360deg); } 80% { transform: translateY(3px) scale(1.08, 0.92) rotate(360deg); } 100% { transform: translateY(0) scale(1) rotate(360deg); } }
@@ -178,6 +180,9 @@
 @keyframes mcHexFloat { 0% { transform: translateY(14px) scale(0.55); opacity: 0; } 25% { opacity: 0.95; } 85% { opacity: 0.6; } 100% { transform: translateY(-34px) scale(1.05); opacity: 0; } }
 @keyframes mcOrbitSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @keyframes mcOrbitSpinRev { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+
+/* Vale para os dois mascotes: ver rest.ts. */
+.mascot-shell.is-resting * { animation-play-state: paused !important; }
 
 @media (prefers-reduced-motion: reduce) {
   .mascot-shell,
