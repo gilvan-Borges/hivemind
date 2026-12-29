@@ -82,6 +82,17 @@ func ValidateBranchName(name string) error {
 	return nil
 }
 
+// SafeRemoteRef returns a ref name received from a remote service (the head
+// branch of a pull request), or "" when git could read it as an option:
+// `git fetch origin --upload-pack=...` runs a command.
+func SafeRemoteRef(name string) string {
+	n := strings.TrimSpace(name)
+	if ValidateBranchName(n) != nil {
+		return ""
+	}
+	return n
+}
+
 // LiteralPathspec returns a pathspec that makes git treat rel as a literal path
 // instead of interpreting ":" magic (":(glob)", ":/"), even if the file name
 // starts with a colon.

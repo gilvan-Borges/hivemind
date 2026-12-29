@@ -134,6 +134,7 @@ type Hub struct {
 	autoreview       map[string]AutoReviewStatus
 	projects         map[string]ProjectSummary
 	focusWorkspace   string
+	recentWorkspaces func() []string
 	providerHealth   []ProviderHealthItem
 	lastHealthEmitAt time.Time
 	subscribers      map[chan StreamEvent]struct{}
@@ -531,6 +532,58 @@ func (h *Hub) RegisterProject(workspace, name, branch, stack, activeTeam string)
 	h.projects[workspace] = p
 	h.focusWorkspace = workspace
 	h.mu.Unlock()
+}
+
+// SetRecentWorkspaces tells the hub how to list projects the user opened in
+// earlier sessions of the IDE. The app may still show one of them before the
+// IDE reopens it. The list comes from this computer, never from a request.
+func (h *Hub) SetRecentWorkspaces(fn func() []string) {
+	h.mu.Lock()
+	h.recentWorkspaces = fn
+	h.mu.Unlock()
+}
+
+// ResolveWorkspace maps a workspace named by a paired phone to a project the
+// user opened on this computer, and returns the path the host itself recorded.
+// Any other folder is refused: pairing gives access to the projects, not to
+// the whole disk.
+func (h *Hub) ResolveWorkspace(requested string) (string, bool) {
+	if h == nil || strings.TrimSpace(requested) == "" {
+		return "", false
+	}
+	h.mu.Lock()
+	known := make([]string, 0, len(h.projects)+len(h.lanes))
+	for ws := range h.projects {
+		known = append(known, ws)
+	}
+	for _, st := range h.lanes {
+		known = append(known, st.snapshot.Workspace)
+	}
+	recent := h.recentWorkspaces
+	h.mu.Unlock()
+	if ws, ok := matchWorkspace(known, requested); ok {
+		return ws, true
+	}
+	if recent == nil {
+		return "", false
+	}
+	return matchWorkspace(recent(), requested) // reads a file: outside the lock
+}
+
+// matchWorkspace prefers the exact path: on Linux two projects may differ only
+// by letter case, which sameWorkspace ignores.
+func matchWorkspace(known []string, requested string) (string, bool) {
+	for _, ws := range known {
+		if ws == requested {
+			return ws, true
+		}
+	}
+	for _, ws := range known {
+		if sameWorkspace(ws, requested) {
+			return ws, true
+		}
+	}
+	return "", false
 }
 
 // FocusProject is the workspace the IDE opened last, preferring one with a live lane.

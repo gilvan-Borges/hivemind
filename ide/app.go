@@ -135,6 +135,7 @@ func NewApp(initialDir string, smokeCheck bool) *App {
 	// events fan out to it from the very first turn (the bridge server itself
 	// is only assembled later by newMobileBridge).
 	bridgeHub := remote.NewHub()
+	idecore.TrustRecentProjects(bridgeHub)
 	app.sessions = idecore.NewSessionManager(func(ev idecore.LaneEvent) {
 		if app.ctx != nil {
 			wailsrt.EventsEmit(app.ctx, "hivemind:lane-event", ev)

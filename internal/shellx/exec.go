@@ -197,6 +197,9 @@ func (c *cappedBuffer) String() string {
 // "executable file not found" even when sitting right next to the agent
 // (dogfooding achado #5: ~6 tentativas e 436k tokens só para rodar o build).
 // On Windows a name without extension also probes .bat/.cmd/.exe variants.
+// A bare name that is already on PATH keeps meaning the installed program: a
+// repository with a file called "git" or "go.bat" at its root must not take the
+// place of the real command. The "./" form always means the local file.
 // ResolveLocalExecutable finds an allowlisted bare name inside dir.
 func ResolveLocalExecutable(dir, name string) string {
 	if dir == "" || name == "" {
@@ -207,6 +210,11 @@ func ResolveLocalExecutable(dir, name string) string {
 	clean := strings.ReplaceAll(strings.ReplaceAll(name, `\`, "/"), "./", "")
 	if clean == "" || strings.ContainsRune(clean, '/') {
 		return name
+	}
+	if clean == name {
+		if _, err := exec.LookPath(name); err == nil {
+			return name
+		}
 	}
 	if runtime.GOOS == "windows" {
 		for _, cand := range []string{clean, clean + ".bat", clean + ".cmd", clean + ".exe"} {
