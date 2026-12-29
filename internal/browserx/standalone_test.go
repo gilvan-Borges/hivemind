@@ -59,7 +59,7 @@ func TestStandaloneCDPNavigateReadTypeClick(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	nav, err := CallStandalone(ctx, "navigate", map[string]any{"url": srv.URL})

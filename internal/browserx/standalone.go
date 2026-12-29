@@ -321,7 +321,9 @@ func (s *standaloneCDP) ensureConnectedLocked(ctx context.Context) error {
 			return err
 		}
 		s.tempDir = tmpDir
-		wsURL, err = s.launchAndWaitLocked(ctx, bin, tmpDir, 10*time.Second)
+		// Last attempt: a cold start on a busy Windows machine can pass 10s, and
+		// giving up early gains nothing while ctx still has time.
+		wsURL, err = s.launchAndWaitLocked(ctx, bin, tmpDir, 25*time.Second)
 		if err != nil {
 			s.resetLocked()
 			return err
