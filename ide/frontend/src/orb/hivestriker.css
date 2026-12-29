@@ -138,8 +138,10 @@
 .mascot-shell.mascot-striker[data-state="error"] .expr-brows-error { opacity: 1; }
 .mascot-shell.mascot-striker[data-state="error"] .fx-error-badge { opacity: 1; animation: hmBadgeHover 0.85s ease-in-out infinite; }
 .mascot-shell.mascot-striker[data-state="error"] .fx-error-ping { transform-origin: 194px 44px; animation: hmBadgePing 0.95s cubic-bezier(0.15, 0.8, 0.3, 1) infinite; }
-.mascot-striker .fx-orbit-cw { transform-origin: 120px 128px; animation: hmOrbitCW 2.8s linear infinite; }
-.mascot-striker .fx-orbit-ccw { transform-origin: 120px 128px; animation: hmOrbitCCW 3.9s linear infinite; }
+.mascot-striker .fx-orbit-cw,
+.mascot-striker .fx-orbit-ccw { transform-origin: 120px 128px; }
+.mascot-shell.mascot-striker[data-state="working"] .fx-orbit-cw { animation: hmOrbitCW 2.8s linear infinite; }
+.mascot-shell.mascot-striker[data-state="working"] .fx-orbit-ccw { animation: hmOrbitCCW 3.9s linear infinite; }
 .mascot-striker .surge-particle {
   position: absolute;
   left: 50%;

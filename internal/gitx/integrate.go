@@ -144,11 +144,11 @@ func PrepareDeliveryWorktreeForSlot(ctx context.Context, g Git, repo, slot, targ
 	if preserveExisting && remoteBranch != "" {
 		// Best-effort fetch from origin so the worktree mirrors the latest remote PR branch,
 		// even when the local branch is checked out in the main repo and received a -wt/-slot suffix.
-		if _, fErr := g.Run(ctx, repo, "fetch", "--no-tags", "origin", remoteBranch); fErr == nil {
+		if runFetch(ctx, g, repo, "--no-tags", "origin", remoteBranch) == nil {
 			fetchedRemote = true
 		}
 		if branch == remoteBranch && !g.BranchExists(ctx, repo, branch) {
-			_, _ = g.Run(ctx, repo, "fetch", "--no-tags", "origin", remoteBranch+":"+branch)
+			_ = runFetch(ctx, g, repo, "--no-tags", "origin", remoteBranch+":"+branch)
 		}
 	}
 	curWtBranch, _ := g.CurrentBranch(ctx, wt)
