@@ -52,9 +52,8 @@ type AutoReviewManager struct {
 
 	// Todas as revisões usam a mesma lane (AutoReviewLaneID), e iniciar um turno
 	// numa lane cancela o turno anterior dela. laneSem serializa as revisões
-	// entre workspaces; laneHolder diz qual workspace ocupa a lane agora.
-	laneSem    chan struct{}
-	laneHolder string
+	// entre workspaces.
+	laneSem chan struct{}
 
 	// Injectable hooks for deterministic unit testing.
 	ListPRsFn   func(ctx context.Context, workspace string) ([]ProjectPullRequest, error)
@@ -401,20 +400,16 @@ func (m *AutoReviewManager) StopActivePR(workspace string) bool {
 		return false
 	}
 	cancel := w.activeCancel
-	holdsLane := m.laneHolder == key
 	m.mu.Unlock()
+	// O turno e as aprovações pendentes dele terminam com este contexto. Não
+	// cancelar pela lane: ela é compartilhada e já pode ser de outro workspace.
 	cancel()
-	// Só cancela a sessão da lane compartilhada se a revisão em curso nela for
-	// deste workspace; senão mataria a revisão de outro projeto.
-	if holdsLane && m.sessions != nil {
-		m.sessions.Cancel(AutoReviewLaneID)
-	}
 	return true
 }
 
 // acquireLane espera a lane de revisão ficar livre; devolve false se ctx
 // terminar antes.
-func (m *AutoReviewManager) acquireLane(ctx context.Context, wsKey string) bool {
+func (m *AutoReviewManager) acquireLane(ctx context.Context) bool {
 	if m.laneSem == nil { // gerenciador montado à mão (testes antigos).
 		return ctx.Err() == nil
 	}
@@ -427,21 +422,13 @@ func (m *AutoReviewManager) acquireLane(ctx context.Context, wsKey string) bool 
 		<-m.laneSem
 		return false
 	}
-	m.mu.Lock()
-	m.laneHolder = wsKey
-	m.mu.Unlock()
 	return true
 }
 
-func (m *AutoReviewManager) releaseLane(wsKey string) {
+func (m *AutoReviewManager) releaseLane() {
 	if m.laneSem == nil {
 		return
 	}
-	m.mu.Lock()
-	if m.laneHolder == wsKey {
-		m.laneHolder = ""
-	}
-	m.mu.Unlock()
 	<-m.laneSem
 }
 
@@ -619,10 +606,9 @@ func (m *AutoReviewManager) pollAndProcessOne(ctx context.Context, w *autoReview
 	// com backoff. Agora uma espera a outra terminar.
 	var res orchestrator.Result
 	var runErr error
-	wsKey := autoReviewWorkspaceKey(w.workspace)
-	if m.acquireLane(prCtx, wsKey) {
+	if m.acquireLane(prCtx) {
 		res, runErr = m.RunReviewFn(prCtx, w.workspace, reviewRoot, teamName, objective)
-		m.releaseLane(wsKey)
+		m.releaseLane()
 	} else {
 		runErr = prCtx.Err()
 	}

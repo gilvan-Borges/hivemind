@@ -309,3 +309,37 @@ func TestAutoReviewSerializesReviewsAcrossWorkspaces(t *testing.T) {
 		t.Fatalf("nenhuma revisão deveria ser registrada como falha: A=%+v B=%+v", wA.disk.Seen["301"], wB.disk.Seen["301"])
 	}
 }
+
+// Regressão: parar a revisão de um workspace cancelava também o que estivesse
+// na lane compartilhada; se ela trocasse de dono no meio, era a de outro projeto.
+func TestStopActivePRDoesNotCancelNextWorkspaceReview(t *testing.T) {
+	sessions := NewSessionManager(func(LaneEvent) {})
+	mgr := NewAutoReviewManager(sessions, nil)
+	if !mgr.acquireLane(context.Background()) {
+		t.Fatal("a lane deveria estar livre")
+	}
+
+	stoppedA, stoppedB := false, false
+	dirA := t.TempDir()
+	mgr.workers[autoReviewWorkspaceKey(dirA)] = &autoReviewWorker{
+		workspace: dirA,
+		// A termina e B ocupa a lane antes de StopActivePR continuar.
+		activeCancel: func() {
+			stoppedA = true
+			mgr.releaseLane()
+			if !mgr.acquireLane(context.Background()) {
+				t.Error("B deveria ganhar a lane")
+			}
+			sessions.mu.Lock()
+			sessions.cancels[AutoReviewLaneID] = func() { stoppedB = true }
+			sessions.mu.Unlock()
+		},
+	}
+
+	if !mgr.StopActivePR(dirA) || !stoppedA {
+		t.Fatal("a revisão de A deveria ser cancelada")
+	}
+	if stoppedB {
+		t.Fatal("parar A cancelou a revisão de B")
+	}
+}
