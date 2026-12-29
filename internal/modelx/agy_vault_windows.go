@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -545,6 +546,14 @@ func startAgyLoopbackOAuthFlow(prevRaw []byte, prevEmail string) (string, error)
 
 	mux.HandleFunc("/oauth-callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		// Antes de tudo: qualquer página aberta no navegador consegue chamar esta
+		// porta e conectaria a conta dela. O login pendente continua valendo.
+		if !oauthStateMatches(stateTok, q.Get("state")) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, agyOAuthResultHTML(false, "Este retorno não pertence ao login iniciado no HiveMind."))
+			return
+		}
 		if errStr := strings.TrimSpace(q.Get("error")); errStr != "" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusBadRequest)
@@ -613,7 +622,7 @@ func startAgyLoopbackOAuthFlow(prevRaw []byte, prevEmail string) (string, error)
 // writes the session into Windows Credential Manager and the account's isolated vault folder,
 // and returns the updated ProfilesOverview.
 func SubmitAgyOAuthCode(codeOrURL, workspace string) (ProfilesOverview, error) {
-	cleanCode, pastedRedirectURI := extractOAuthCodeAndRedirect(codeOrURL)
+	cleanCode, pastedRedirectURI, pastedState := extractOAuthCodeAndRedirect(codeOrURL)
 	if cleanCode == "" {
 		return ListProfilesOverview(workspace), fmt.Errorf("cole o código de autenticação gerado pelo Google (ex: 4/0A...)")
 	}
@@ -621,7 +630,14 @@ func SubmitAgyOAuthCode(codeOrURL, workspace string) (ProfilesOverview, error) {
 	pendingAgyLoginMu.Lock()
 	redirectURI := pendingAgyRedirectURI
 	verifier := pendingAgyVerifier
+	stateTok := pendingAgyState
 	pendingAgyLoginMu.Unlock()
+
+	// A URL da página do Antigravity vem de um login aberto pelo próprio agy, com
+	// um state que o HiveMind não conhece. As demais têm de ser do login daqui.
+	if pastedRedirectURI != "" && !strings.EqualFold(pastedRedirectURI, agyOOBRedirectURI) && !oauthStateMatches(stateTok, pastedState) {
+		return ListProfilesOverview(workspace), fmt.Errorf("esta URL não pertence ao login em andamento; clique em Logar Nova Conta Google e tente de novo")
+	}
 
 	if pastedRedirectURI != "" {
 		redirectURI = pastedRedirectURI
@@ -888,21 +904,26 @@ func fetchGoogleUserEmail(client *http.Client, accessToken string) string {
 	return ""
 }
 
-func extractOAuthCodeAndRedirect(raw string) (code string, redirectURI string) {
+// oauthStateMatches exige um state emitido (want) e igual ao recebido.
+func oauthStateMatches(want, got string) bool {
+	return want != "" && subtle.ConstantTimeCompare([]byte(want), []byte(got)) == 1
+}
+
+func extractOAuthCodeAndRedirect(raw string) (code, redirectURI, state string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", ""
+		return "", "", ""
 	}
 	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
 		if u, err := url.Parse(s); err == nil {
 			code = strings.TrimSpace(u.Query().Get("code"))
 			if code != "" {
 				base := fmt.Sprintf("%s://%s%s", u.Scheme, u.Host, u.Path)
-				return code, base
+				return code, base, u.Query().Get("state")
 			}
 		}
 	}
-	return s, ""
+	return s, "", ""
 }
 
 func generatePKCEPair() (verifier string, challenge string, err error) {

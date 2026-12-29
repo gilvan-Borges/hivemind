@@ -5,12 +5,14 @@ package modelx
 import (
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -178,5 +180,83 @@ func TestAgyOAuthLoopbackAndManualCodeExchangeEndToEnd(t *testing.T) {
 	_, emailAfterLease, _ := ReadLiveAgyOAuthCredential()
 	if emailAfterLease != "conta1@empresa.com.br" {
 		t.Fatalf("expected Conta #1 restored after lease exit, got %q", emailAfterLease)
+	}
+}
+
+func TestAgyOAuthRejectsReturnFromAnotherLogin(t *testing.T) {
+	tmpDir := t.TempDir()
+	origProfilesPathFn := profilesFilePathFn
+	profilesFilePathFn = func() (string, error) {
+		return filepath.Join(tmpDir, "provider-profiles.json"), nil
+	}
+	// O Google falso recusa tudo: basta saber se a troca do código foi tentada, e
+	// nenhuma conta é gravada.
+	var exchanges atomic.Int32
+	mockGoogle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		exchanges.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	origTokenEndpoint := agyOAuthTokenEndpoint
+	agyOAuthTokenEndpoint = mockGoogle.URL
+	t.Cleanup(func() {
+		shutdownPendingAgyServer()
+		mockGoogle.Close()
+		agyOAuthTokenEndpoint = origTokenEndpoint
+		profilesFilePathFn = origProfilesPathFn
+	})
+
+	authURL, err := startAgyLoopbackOAuthFlow(nil, "")
+	if err != nil {
+		t.Fatalf("startAgyLoopbackOAuthFlow: %v", err)
+	}
+	parsed, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback := parsed.Query().Get("redirect_uri")
+	state := parsed.Query().Get("state")
+
+	get := func(query string) (int, string) {
+		t.Helper()
+		resp, err := http.Get(callback + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	for _, query := range []string{"?code=4/0Aoutro", "?code=4/0Aoutro&state=", "?code=4/0Aoutro&state=errado", "?error=texto-de-fora"} {
+		status, body := get(query)
+		if status != http.StatusBadRequest || strings.Contains(body, "texto-de-fora") {
+			t.Errorf("retorno %s: HTTP %d\n%s", query, status, body)
+		}
+	}
+	for _, pasted := range []string{callback + "?code=4/0Aoutro", callback + "?code=4/0Aoutro&state=errado", "https://example.com/oauth-callback?code=4/0Aoutro&state=errado"} {
+		if _, err := SubmitAgyOAuthCode(pasted, ""); err == nil || !strings.Contains(err.Error(), "não pertence") {
+			t.Errorf("URL colada %s: erro %v", pasted, err)
+		}
+	}
+	if n := exchanges.Load(); n != 0 {
+		t.Fatalf("%d códigos de outro login chegaram à troca", n)
+	}
+
+	// O login verdadeiro segue valendo depois das tentativas recusadas.
+	for name, submit := range map[string]func(){
+		"retorno do navegador": func() { get("?code=4/0Acerto&state=" + url.QueryEscape(state)) },
+		"URL colada":           func() { _, _ = SubmitAgyOAuthCode(callback+"?code=4/0Acerto&state="+url.QueryEscape(state), "") },
+		"página do agy":        func() { _, _ = SubmitAgyOAuthCode(agyOOBRedirectURI+"?code=4/0Acerto&state=do-agy", "") },
+		"código colado":        func() { _, _ = SubmitAgyOAuthCode("4/0Acerto", "") },
+	} {
+		exchanges.Store(0)
+		if submit(); exchanges.Load() == 0 {
+			t.Errorf("%s: o código válido não chegou à troca", name)
+		}
+	}
+
+	CancelAgyOAuthLogin("")
+	exchanges.Store(0)
+	if _, err := SubmitAgyOAuthCode(callback+"?code=4/0Aoutro&state=", ""); err == nil || exchanges.Load() != 0 {
+		t.Fatalf("sem login em andamento a URL foi aceita: %v", err)
 	}
 }
