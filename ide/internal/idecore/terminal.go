@@ -86,8 +86,10 @@ func RunWorkspaceCommandStream(ctx context.Context, workspace, command string, o
 	var bufMu sync.Mutex
 	const maxBytes = 64 * 1024
 	doneRead := make(chan struct{})
+	batch := newChunkBatcher(chunkFlushInterval, chunkFlushBytes, onChunk)
 	go func() {
 		defer close(doneRead)
+		defer batch.Close()
 		reader := bufio.NewReaderSize(pr, 4096)
 		for {
 			line, rErr := reader.ReadString('\n')
@@ -97,7 +99,7 @@ func RunWorkspaceCommandStream(ctx context.Context, workspace, command string, o
 					buf.WriteString(line)
 				}
 				bufMu.Unlock()
-				onChunk(line)
+				batch.Add(line)
 			}
 			if rErr != nil {
 				break
