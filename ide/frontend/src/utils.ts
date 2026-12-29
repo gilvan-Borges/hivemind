@@ -385,6 +385,17 @@ export function roleHeading(label: string): string {
   return head || label;
 }
 
+/** Limite de imagens anexadas a um rascunho do chat. */
+export const MAX_DRAFT_IMAGES = 8;
+
+/**
+ * Quantas imagens ainda cabem no rascunho, contando as leituras assíncronas
+ * que já foram aceitas mas ainda não terminaram.
+ */
+export function imageSlotsAvailable(current: number, pending: number, max = MAX_DRAFT_IMAGES): number {
+  return Math.max(0, max - Math.max(0, current) - Math.max(0, pending));
+}
+
 export function shouldExpandChat(pref: boolean, openTabs: number): boolean {
   return Boolean(pref) && openTabs <= 0;
 }

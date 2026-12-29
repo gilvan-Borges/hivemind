@@ -10,3 +10,6 @@ func HideWindow(_ *exec.Cmd) {}
 
 // ConfigureContext is a no-op fallback on unsupported platforms.
 func ConfigureContext(_ *exec.Cmd) {}
+
+// KillGroup is a no-op fallback on unsupported platforms.
+func KillGroup(_ *exec.Cmd) {}
