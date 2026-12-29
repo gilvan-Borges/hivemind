@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -35,18 +34,7 @@ type GitActionResult struct {
 // A positive seconds value wins. Otherwise HIVEMIND_GIT_TIMEOUT (Go duration
 // like 3m, or a number of seconds) is used. The default is 2 minutes.
 func ResolveGitTimeout(seconds int) time.Duration {
-	if seconds >= 15 && seconds <= 3600 {
-		return time.Duration(seconds) * time.Second
-	}
-	if raw := strings.TrimSpace(os.Getenv("HIVEMIND_GIT_TIMEOUT")); raw != "" {
-		if d, err := time.ParseDuration(raw); err == nil && d >= 15*time.Second && d <= time.Hour {
-			return d
-		}
-		if n, err := strconv.Atoi(raw); err == nil && n >= 15 && n <= 3600 {
-			return time.Duration(n) * time.Second
-		}
-	}
-	return 2 * time.Minute
+	return gitx.NetworkTimeout(seconds)
 }
 
 // gitCommandHook replaces the git binary in tests. Production leaves it nil.
