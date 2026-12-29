@@ -11,7 +11,7 @@ import { renderProjectTabsBar, syncActivityButtons, syncChatExpandLayout, syncLa
 import { api, askConfirm, beginBusyOp, endBusyOp, setStatus, state, toastError, triggerEnterMotion } from "./state";
 import { bindAIUsagePageEvents, renderAIUsagePageHtml } from "./modals";
 import { bindMissionBoardEvents, bindTeamConfigEvents, openMissionControlTab, openTeamConfigTab, openTeamMemoryFile, renderMissionBoardHtml, renderTeamConfigPageHtml } from "./teamconfig";
-import { activeEditorView, currentSelection, detectLineEnding, editorTabKey, forgetTabState, mountCodeMirror, selectRange, syncCodeMirrorDoc, unmountCodeMirror, withLineEnding } from "./cm-editor";
+import { activeEditorView, createLineEndingKeeper, currentSelection, editorTabKey, forgetTabState, mountCodeMirror, selectRange, syncCodeMirrorDoc, unmountCodeMirror } from "./cm-editor";
 import { autoResizeTextarea } from "./chat-timeline";
 import { closeInlineEdit, ghostButtonTitle, openInlineEdit, renderInlineEditBar, scheduleGhostText, syncEditorInlineReview, toggleGhostText } from "./inline-ai";
 import { bindFileGitInspectEvents, openFileGitInspect, renderFileGitInspectPanelHtml } from "./git-history";
@@ -1081,18 +1081,17 @@ export function renderEditorBody() {
   }
 
   const tab = activeTab;
-  let lineEnding = detectLineEnding(tab.content);
+  const keepLineEnding = createLineEndingKeeper(tab.content);
   mountCodeMirror(document.getElementById("cm-host")!, editorTabKey(state.activeProjectId, tab.relPath), tab.content, tab.name, (text, external) => {
     if (external) {
       // Só espelhou o disco: a aba não fica suja, mas o LSP recebe o conteúdo novo.
-      lineEnding = detectLineEnding(tab.content);
       scheduleLSPDidChange(tab.relPath, text);
       return;
     }
     // O indicador de "não salvo" (botão, bolinhas e barra de projetos) só muda
     // na primeira edição; reconstruir a barra de projetos a cada tecla era desperdício.
     const becameDirty = !tab.dirty;
-    tab.content = withLineEnding(text, lineEnding);
+    tab.content = keepLineEnding(tab.content, text);
     tab.dirty = true;
     if (becameDirty) syncActiveTabDirtyUI(tab);
     scheduleGhostText(tab.relPath);

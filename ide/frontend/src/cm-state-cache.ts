@@ -38,6 +38,22 @@ export function withLineEnding(text: string, eol: LineEnding): string {
   return eol === "\r\n" ? normalizeDocText(text).replace(/\n/g, "\r\n") : text;
 }
 
+/**
+ * Aplica às edições de uma aba o fim de linha que o arquivo tem agora. O
+ * conteúdo da aba pode ser trocado por fora sem que o CodeMirror perceba: uma
+ * mudança só de LF para CRLF não altera o doc normalizado. A detecção percorre o
+ * texto todo, então só se repete quando o conteúdo não é o da última edição.
+ */
+export function createLineEndingKeeper(content: string): (current: string, edited: string) => string {
+  let seen = content;
+  let eol = detectLineEnding(content);
+  return (current, edited) => {
+    if (current !== seen) eol = detectLineEnding(current);
+    seen = withLineEnding(edited, eol);
+    return seen;
+  };
+}
+
 /** Menor troca (prefixo/sufixo comuns preservados) que leva oldText a newText. */
 export function minimalTextChange(oldText: string, newText: string): { from: number; to: number; insert: string } | null {
   if (oldText === newText) return null;

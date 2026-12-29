@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
 import { history, undo } from "@codemirror/commands";
-import { EditorStateCache, detectLineEnding, editorTabKey, minimalTextChange, normalizeDocText, withLineEnding } from "./cm-state-cache";
+import { EditorStateCache, createLineEndingKeeper, detectLineEnding, editorTabKey, minimalTextChange, normalizeDocText, withLineEnding } from "./cm-state-cache";
 
 const makeState = (doc: string) => EditorState.create({ doc, extensions: [history()] });
 
@@ -176,6 +176,19 @@ describe("fim de linha do arquivo", () => {
     const state = EditorState.create({ doc: disk });
     const edited = state.update({ changes: { from: 0, to: 2, insert: "UM" } }).state;
     expect(withLineEnding(edited.doc.toString(), detectLineEnding(disk))).toBe("UM\r\ndois\r\ntres\r\n");
+  });
+
+  it("segue o disco quando só o fim de linha muda por fora", () => {
+    const keep = createLineEndingKeeper("a\nb\n");
+    expect(keep("a\nb\n", "a1\nb\n")).toBe("a1\nb\n");
+    expect(keep("a1\r\nb\r\n", "a1\nb2\n")).toBe("a1\r\nb2\r\n");
+    expect(keep("a1\nb2\n", "a1\nb3\n")).toBe("a1\nb3\n");
+  });
+
+  it("apagar todas as quebras não troca o fim de linha do arquivo", () => {
+    const keep = createLineEndingKeeper("a\r\nb");
+    const joined = keep("a\r\nb", "ab");
+    expect(keep(joined, "a\nb")).toBe("a\r\nb");
   });
 
   it("não duplica \\r nem toca em arquivos LF", () => {
