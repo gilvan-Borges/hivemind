@@ -20,7 +20,11 @@ func NextCron(expr string, loc *time.Location, from time.Time) (time.Time, error
 	cur := from.In(loc).Truncate(time.Minute).Add(time.Minute)
 	limit := cur.Add(366 * 24 * time.Hour)
 	for !cur.After(limit) {
-		if cronMatch(fields, cur) {
+		if !fields.matchDay(cur) || !fields.hour[cur.Hour()] {
+			cur = skipHour(cur)
+			continue
+		}
+		if fields.min[cur.Minute()] {
 			return cur, nil
 		}
 		cur = cur.Add(time.Minute)
@@ -125,8 +129,20 @@ func parseCronField(spec string, min, max int, dow bool) (map[int]bool, error) {
 	return out, nil
 }
 
-func cronMatch(f cronFields, t time.Time) bool {
-	if !f.min[t.Minute()] || !f.hour[t.Hour()] || !f.mon[int(t.Month())] {
+// skipHour vai para o início da próxima hora local. Se o fuso mudar no caminho
+// (horário de verão, que pode começar no meio da hora), avança só um minuto,
+// para não pular um horário válido.
+func skipHour(t time.Time) time.Time {
+	next := t.Add(time.Duration(60-t.Minute()) * time.Minute)
+	_, before := t.Zone()
+	if _, after := next.Zone(); after != before {
+		return t.Add(time.Minute)
+	}
+	return next
+}
+
+func (f cronFields) matchDay(t time.Time) bool {
+	if !f.mon[int(t.Month())] {
 		return false
 	}
 	domOK := f.dom[t.Day()]
