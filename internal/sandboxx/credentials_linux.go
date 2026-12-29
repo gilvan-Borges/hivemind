@@ -22,9 +22,8 @@ var (
 )
 
 // findCredentials lista as credenciais que existem neste host, já com os links
-// simbólicos resolvidos. Um diretório que contém uma das raízes fica de fora: a
-// raiz foi pedida de propósito e precisa continuar visível.
-func findCredentials(roots []string) (dirs, files []string) {
+// simbólicos resolvidos.
+func findCredentials() (dirs, files []string) {
 	home, _ := os.UserHomeDir()
 	configDir, _ := os.UserConfigDir()
 	seen := map[string]bool{}
@@ -42,16 +41,9 @@ func findCredentials(roots []string) (dirs, files []string) {
 		return real, info
 	}
 	addDir := func(path string) {
-		real, info := resolve(path)
-		if info == nil || !info.IsDir() {
-			return
+		if real, info := resolve(path); info != nil && info.IsDir() {
+			dirs = append(dirs, real)
 		}
-		for _, root := range roots {
-			if pathInside(real, root) {
-				return
-			}
-		}
-		dirs = append(dirs, real)
 	}
 	addFile := func(path string) {
 		if real, info := resolve(path); info != nil && info.Mode().IsRegular() {
@@ -107,16 +99,28 @@ func pathInside(dir, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// insideAny informa se path está dentro de algum dos dirs.
+func insideAny(dirs []string, path string) bool {
+	for _, dir := range dirs {
+		if pathInside(dir, path) {
+			return true
+		}
+	}
+	return false
+}
+
 // credentialMaskArgs esconde dirs com um tmpfs vazio e troca cada arquivo por um
 // vazio. O conteúdo vem de um descritor herdado (firstFD em diante) porque
 // montar /dev/null por cima daria "permissão negada", e ferramentas como o npm
-// falham nesse caso em vez de seguir sem o arquivo. O chamador fecha os
-// arquivos devolvidos.
-func credentialMaskArgs(dirs, files []string, firstFD int) ([]string, []*os.File, error) {
+// falham nesse caso em vez de seguir sem o arquivo. rebind são montagens
+// refeitas entre as duas etapas: raízes pedidas de propósito que ficam dentro de
+// um diretório escondido. O chamador fecha os arquivos devolvidos.
+func credentialMaskArgs(dirs, rebind, files []string, firstFD int) ([]string, []*os.File, error) {
 	var args []string
 	for _, dir := range dirs {
 		args = append(args, "--tmpfs", dir)
 	}
+	args = append(args, rebind...)
 	var opened []*os.File
 	for _, path := range files {
 		empty, err := os.Open(os.DevNull)

@@ -108,14 +108,19 @@ func TestSandboxHidesSymlinkedCredentials(t *testing.T) {
 // As worktrees dos agentes ficam na pasta do HiveMind e precisam continuar
 // acessíveis, assim como uma raiz dentro de um diretório escondido.
 func TestSandboxKeepsRootsInsideHiddenDirs(t *testing.T) {
-	home := fakeHome(t, ".config/HiveMind/workspaces/app/worktrees/dev/main.go", ".config/HiveMind/api-keys.json", ".docker/projeto/main.go", ".docker/config.json")
-	for _, dir := range []string{".config/HiveMind/workspaces/app/worktrees/dev", ".docker/projeto"} {
+	home := fakeHome(t, ".config/HiveMind/workspaces/app/worktrees/dev/main.go", ".config/HiveMind/api-keys.json", ".docker/projeto/main.go", ".docker/config.json", ".config/gh/projeto/main.go", ".config/gh/hosts.yml")
+	for _, dir := range []string{".config/HiveMind/workspaces/app/worktrees/dev", ".docker/projeto", ".config/gh/projeto"} {
 		work := filepath.Join(home, dir)
 		if out, err := catInSandbox(t, work, nil, filepath.Join(work, "main.go")); err != nil || !strings.Contains(out, fakeSecret) {
 			t.Fatalf("%s sumiu da sandbox: %q %v", dir, out, err)
 		}
 	}
-	if out, _ := catInSandbox(t, filepath.Join(home, ".docker/projeto"), nil, filepath.Join(home, ".docker/config.json")); strings.Contains(out, fakeSecret) {
-		t.Fatal(".docker/config.json ficou legível")
+	// O resto do diretório continua escondido, também quando outra raiz o contém.
+	for work, secret := range map[string]string{".docker/projeto": ".docker/config.json", ".config/gh/projeto": ".config/gh/hosts.yml"} {
+		for _, readRoots := range [][]string{nil, {home}} {
+			if out, _ := catInSandbox(t, filepath.Join(home, work), readRoots, filepath.Join(home, secret)); strings.Contains(out, fakeSecret) {
+				t.Errorf("%s ficou legível com raízes %s e %v", secret, work, readRoots)
+			}
+		}
 	}
 }
