@@ -16,6 +16,7 @@ import { autoResizeTextarea } from "./chat-timeline";
 import { closeInlineEdit, ghostButtonTitle, openInlineEdit, renderInlineEditBar, scheduleGhostText, syncEditorInlineReview, toggleGhostText } from "./inline-ai";
 import { bindFileGitInspectEvents, openFileGitInspect, renderFileGitInspectPanelHtml } from "./git-history";
 import { applyDiagnosticsToActiveEditor, notifyLSPDidClose, notifyLSPDidOpen, notifyLSPDidSave, scheduleLSPDidChange } from "./lsp";
+import { keepRowFocus, rowAttrs } from "./row-nav";
 
 export async function reloadCleanOpenTabs() {
   const backend = api();
@@ -302,7 +303,7 @@ export function renderEditorTabs() {
   const activated = state.activeEditorPath !== shownTabPath;
   shownTabPath = state.activeEditorPath;
   if (activated) closeSidebarDrawer();
-  tabsEl.innerHTML = state.editorTabs.map((t) => {
+  keepRowFocus(() => { tabsEl.innerHTML = state.editorTabs.map((t) => {
     const tabIcon =
       t.kind === "resident"
         ? icons.sparkle
@@ -318,14 +319,14 @@ export function renderEditorTabs() {
                   ? icons.gitSmall
                   : fileBadge(t.name);
     return `
-      <div class="editor-tab ${t.relPath === state.activeEditorPath ? "active" : ""}" data-tab="${escapeHtml(t.relPath)}" title="${escapeHtml(t.kind === "file" ? t.relPath : t.name)}">
+      <div class="editor-tab ${t.relPath === state.activeEditorPath ? "active" : ""}" ${rowAttrs(t.relPath)} role="tab" aria-selected="${t.relPath === state.activeEditorPath}" data-tab="${escapeHtml(t.relPath)}" title="${escapeHtml(t.kind === "file" ? t.relPath : t.name)}">
         ${tabIcon}
         <span>${escapeHtml(t.name)}</span>
         <span class="dirty-dot" data-dirty-for="${escapeHtml(t.relPath)}" style="display:${t.dirty ? "inline-flex" : "none"}">${icons.dot}</span>
-        <span class="close-x" data-close-tab="${escapeHtml(t.relPath)}">${icons.closeSmall}</span>
+        <span class="close-x" data-close-tab="${escapeHtml(t.relPath)}" data-row-delete title="Fechar (Delete)">${icons.closeSmall}</span>
       </div>
     `;
-  }).join("");
+  }).join(""); });
   if (activated) tabsEl.querySelector(".editor-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
   tabsEl.querySelectorAll("[data-tab]").forEach((el) => {
@@ -1027,7 +1028,7 @@ export function renderEditorBody() {
       <div class="editor-breadcrumb is-one-line">
         <span class="dim" title="${escapeHtml(activeTab.relPath)}">${escapeHtml(activeTab.relPath)}</span>
         <div class="spacer"></div>
-        <button class="mini ${isBlameActive ? "active" : ""}" id="btn-editor-blame" aria-label="Blame" title="Git Blame por linha">${icons.gitSmall}<span class="eb-label is-minor">Blame</span></button>
+        <button class="mini ${isBlameActive ? "active" : ""}" id="btn-editor-blame" aria-label="Autoria" title="Autoria: quem alterou cada linha (Git Blame)">${icons.gitSmall}<span class="eb-label is-minor">Autoria</span></button>
         <button class="mini ${isHistoryActive ? "active" : ""}" id="btn-editor-history" aria-label="Histórico" title="Histórico de commits do arquivo">${icons.sessions}<span class="eb-label is-minor">Histórico</span></button>
         <button class="mini primary" id="btn-md-preview" title="Visualização renderizada do Markdown (padrão)">Visualização</button>
         <button class="mini" id="btn-md-source" title="Ver e editar o código-fonte do Markdown">Código</button>
@@ -1067,7 +1068,7 @@ export function renderEditorBody() {
         ? `<button class="mini" id="btn-md-preview" title="Voltar para a visualização renderizada">Visualização</button><button class="mini primary" id="btn-md-source" title="Editar o código-fonte do Markdown">Código</button>`
         : `<button class="mini" id="btn-inline-edit" aria-label="Editar IA" title="Editar seleção ou inserir código com IA (Ctrl+K)">${icons.sparkle}<span class="eb-label">Editar IA<span class="eb-key"> (Ctrl+K)</span></span></button><button class="mini ${state.ghostTextEnabled ? "active" : ""}" id="btn-toggle-ghost" aria-label="Ghost" title="${escapeHtml(ghostButtonTitle())}">${icons.bolt}<span class="eb-label is-minor">Ghost</span></button><button class="mini" id="btn-editor-find" aria-label="Localizar" title="Localizar e Substituir no arquivo (Ctrl+F / Ctrl+H)">${icons.search}<span class="eb-label is-minor">Localizar</span></button><button class="mini" id="btn-send-selection" aria-label="Enviar ao Chefe" title="Envia as linhas selecionadas para o chat do Chefe (Ctrl+L)">${icons.send}<span class="eb-label is-minor">Chefe (Ctrl+L)</span></button>`
       }
-      <button class="mini ${isBlameActive ? "active" : ""}" id="btn-editor-blame" aria-label="Blame" title="Git Blame por linha">${icons.gitSmall}<span class="eb-label is-minor">Blame</span></button>
+      <button class="mini ${isBlameActive ? "active" : ""}" id="btn-editor-blame" aria-label="Autoria" title="Autoria: quem alterou cada linha (Git Blame)">${icons.gitSmall}<span class="eb-label is-minor">Autoria</span></button>
       <button class="mini ${isHistoryActive ? "active" : ""}" id="btn-editor-history" aria-label="Histórico" title="Histórico de commits do arquivo">${icons.sessions}<span class="eb-label is-minor">Histórico</span></button>
       <button class="mini primary" id="btn-save-file" aria-label="Salvar" title="Salvar (Ctrl+S)" ${activeTab.dirty ? "" : "disabled"}>${icons.save}<span class="eb-label">Salvar<span class="eb-key"> (Ctrl+S)</span></span></button>
     </div>

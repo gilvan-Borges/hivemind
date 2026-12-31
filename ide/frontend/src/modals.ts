@@ -1,5 +1,5 @@
 import { icons } from "./icons";
-import type { AgyAccountQuota, AIProviderUsage, AIUsageReport, GitHubStatus, JevPolicy, JiraProfileSummary, ProviderHealthView, ProviderProfileSummary, ProvidersScanReport } from "./types";
+import type { AgyAccountQuota, AIProviderUsage, AIUsageReport, GitHubStatus, JevPolicy, JiraProfileSummary, ProviderHealthView, ProviderProfileSummary, ProviderScanItem, ProvidersScanReport } from "./types";
 import { escapeHtml, formatMicroUsd, formatTokens, renderSkeletonCardsHtml, safeImageSrc } from "./utils";
 import { openFileInEditor, renameOpenFileTabs, renderEditorBody, renderEditorBodyAsync, renderEditorTabs } from "./editor";
 import { notifyLSPDidClose } from "./lsp";
@@ -8,7 +8,7 @@ import { loadGitHubPRs, loadProjectIssues, refreshDiffs } from "./git";
 import { trapFocusIn, type FocusTrapHandle } from "./focus-trap";
 import { notifyRegionRendered, renderGuard } from "./render-guard";
 import { refreshSkills } from "./models";
-import { syncChatExpandLayout, updateStatusBar } from "./shell";
+import { hasNoConnectedAI, syncChatExpandLayout, updateStatusBar } from "./shell";
 import { AI_USAGE_TAB_KEY, IDE_SETTINGS_TAB_KEY, TEAM_CONFIG_TAB_KEY, api, beginBusyOp, endBusyOp, setStatus, state, toast, toastError } from "./state";
 import { updateMissionBoardIfOpen } from "./teamconfig";
 import { editorTabKey, forgetTabState } from "./cm-editor";
@@ -204,8 +204,8 @@ export function renderProvidersScanTabHtml(
   const headerBar = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border);flex-wrap:wrap">
       <div>
-        <div style="font-weight:700;font-size:13px;color:var(--text)">Diagnóstico e Varredura de Provedores</div>
-        <div class="dim" style="font-size:11.5px;margin-top:2px;font-variant-numeric:tabular-nums">
+        <div style="font-weight:700;font-size:var(--fs-title);color:var(--text)">Diagnóstico e Varredura de Provedores</div>
+        <div class="dim" style="font-size:var(--fs-meta);margin-top:2px;font-variant-numeric:tabular-nums">
           ${scanning
             ? "Varrendo todas as contas Google (Antigravity), OpenCode, OpenRouter, Claude, OpenAI, Gemini e Cursor CLI…"
             : report
@@ -224,7 +224,7 @@ export function renderProvidersScanTabHtml(
   if (!report) {
     return `
       ${headerBar}
-      <div class="dim" style="padding:26px 14px;text-align:center;font-size:12px">
+      <div class="dim" style="padding:26px 14px;text-align:center;font-size:var(--fs-label)">
         ${scanning ? `${icons.spinner} Verificando CLIs locais, contas Google isoladas e chaves de API…` : "Nenhuma varredura executada nesta sessão."}
       </div>
     `;
@@ -248,14 +248,14 @@ export function renderProvidersScanTabHtml(
     const isExpanded = Boolean(expanded[item.id]);
     const hasModels = (item.modelsSample?.length || 0) > 0;
     const accRows = (item.accounts || []).map((a) => `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:7px;background:var(--bg-deep);border:1px solid var(--border);font-size:11.5px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:7px;background:var(--bg-deep);border:1px solid var(--border);font-size:var(--fs-meta)">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
           <span style="display:inline-flex;color:${a.ready ? "var(--green)" : "var(--amber)"}">${icons.dot}</span>
           <strong style="color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(a.name)}</strong>
-          ${a.active ? `<span class="flow-pill approved" style="font-size:10px;padding:1px 6px">Ativa</span>` : ""}
-          <span class="tok-pill" style="font-size:10px">${escapeHtml(a.source)}</span>
+          ${a.active ? `<span class="flow-pill approved" style="font-size:var(--fs-tag);padding:1px 6px">Ativa</span>` : ""}
+          <span class="tok-pill" style="font-size:var(--fs-tag)">${escapeHtml(a.source)}</span>
         </div>
-        ${a.maskedHint ? `<span class="dim" style="font-family:var(--mono);font-size:10.5px;flex-shrink:0">${escapeHtml(a.maskedHint)}</span>` : ""}
+        ${a.maskedHint ? `<span class="dim" style="font-family:var(--mono);font-size:var(--fs-tag);flex-shrink:0">${escapeHtml(a.maskedHint)}</span>` : ""}
       </div>
     `).join("");
 
@@ -264,7 +264,7 @@ export function renderProvidersScanTabHtml(
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0">
             <span style="display:inline-flex;color:${statusColor}">${icons.dot}</span>
-            <strong style="font-size:13px;color:var(--text)">${escapeHtml(item.name)}</strong>
+            <strong style="font-size:var(--fs-title);color:var(--text)">${escapeHtml(item.name)}</strong>
             <span class="flow-pill ${pillClass}">${escapeHtml(item.statusLabel)}</span>
             ${item.source ? `<span class="tok-pill">${escapeHtml(item.source)}</span>` : ""}
             ${item.modelCount > 0 ? `<span class="tok-pill" style="font-variant-numeric:tabular-nums">${item.modelCount} modelo(s)</span>` : ""}
@@ -275,10 +275,10 @@ export function renderProvidersScanTabHtml(
             <button type="button" class="mini" data-scan-configure="${escapeHtml(item.id)}">${item.connected ? "Gerenciar" : "+ Conectar"}</button>
           </div>
         </div>
-        <div class="dim" style="font-size:11.5px;line-height:1.45">${escapeHtml(item.detail)}${item.path ? ` · <code>${escapeHtml(item.path)}</code>` : ""}</div>
+        <div class="dim" style="font-size:var(--fs-meta);line-height:1.45">${escapeHtml(item.detail)}${item.path ? ` · <code>${escapeHtml(item.path)}</code>` : ""}</div>
         ${accRows ? `<div style="display:flex;flex-direction:column;gap:4px">${accRows}</div>` : ""}
         ${isExpanded && hasModels ? `
-          <div style="max-height:140px;overflow:auto;background:var(--bg-deep);padding:8px;border-radius:6px;font-size:11px;font-family:var(--mono);border:1px solid var(--border)">
+          <div style="max-height:140px;overflow:auto;background:var(--bg-deep);padding:8px;border-radius:6px;font-size:var(--fs-note);font-family:var(--mono);border:1px solid var(--border)">
             ${(item.modelsSample || []).map((m) => `<div>${escapeHtml(m)}</div>`).join("")}
           </div>
         ` : ""}
@@ -419,6 +419,8 @@ export async function openUpdatesModal() {
  * disposable dialogs and focus restoration when everything closes (W4-07).
  */
 export function renderModalLayer() {
+  // Várias janelas focam o próprio campo ao desenhar; guarda antes quem as abriu.
+  const opener = document.activeElement as HTMLElement | null;
   renderModalLayerInner();
   const layer = document.getElementById("modal-layer");
   if (!layer) return;
@@ -441,8 +443,21 @@ export function renderModalLayer() {
   if (!box.hasAttribute("role")) box.setAttribute("role", "dialog");
   if (!box.hasAttribute("aria-modal")) box.setAttribute("aria-modal", "true");
   if (!activeModalTrap) {
-    activeModalTrap = trapFocusIn(layer, { onEscape: dismissDismissibleModal });
+    activeModalTrap = trapFocusIn(layer, { onEscape: dismissDismissibleModal, returnTo: opener });
   }
+}
+
+/** "Conectado" só quando há conta: um provedor ligado e sem conta não faz nada. */
+export function providerSwitchStatus(p: {
+  disabled: boolean;
+  scanning: boolean;
+  scan?: Pick<ProviderScanItem, "connected">;
+  hasReadyAccount: boolean;
+}): { text: string; cls: string } {
+  if (p.disabled) return { text: "Desligado", cls: "neutral" };
+  if (p.scan?.connected || p.hasReadyAccount) return { text: "Conectado", cls: "approved" };
+  if (p.scanning) return { text: "Verificando…", cls: "neutral" };
+  return { text: p.scan ? "Sem conta" : "Ligado", cls: "neutral" };
 }
 
 function providersConfigMeta() {
@@ -490,7 +505,7 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
   const tab = state.apiKeysTab || "profiles";
   const saved = state.apiKeysStatus || {};
   const scan = state.providersScan;
-  const { ov, agyAccounts, otherAccounts, provLabels, editingProf, curProv } = providersConfigMeta();
+  const { ov, profilesList, agyAccounts, otherAccounts, provLabels, editingProf, curProv } = providersConfigMeta();
   const ed = state.profileEditor;
   const field = (id: string, keyName: string, label: string, placeholder: string, savedMask?: string) => `
     <label for="${id}">${escapeHtml(label)}${savedMask ? ` <span class="dim" style="font-weight:500">(salvo: ${escapeHtml(savedMask)})</span>` : ""}</label>
@@ -525,10 +540,10 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
       const mask = editingProf?.envMasked?.[f.key] || "";
       return `
         <div style="display:flex;flex-direction:column;gap:4px">
-          <label for="prof-env-${f.key}" style="font-size:11.5px;color:var(--text-dim);font-weight:600">
+          <label for="prof-env-${f.key}" style="font-size:var(--fs-meta);color:var(--text-dim);font-weight:600">
             ${escapeHtml(f.label)}${mask ? ` <span class="dim">(atual: ${escapeHtml(mask)})</span>` : ""}
           </label>
-          <input id="prof-env-${f.key}" type="password" placeholder="${mask ? "Cole nova chave apenas se quiser trocar" : escapeHtml(f.placeholder)}" autocomplete="off" style="padding:8px 10px;font-size:12.5px" />
+          <input id="prof-env-${f.key}" type="password" placeholder="${mask ? "Cole nova chave apenas se quiser trocar" : escapeHtml(f.placeholder)}" autocomplete="off" style="padding:8px 10px;font-size:var(--fs-body)" />
         </div>
       `;
     }).join("");
@@ -536,19 +551,19 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
     return `
       <div style="margin-top:10px;padding:14px;border-radius:12px;background:var(--bg-deep);border:1px solid var(--border-strong);display:flex;flex-direction:column;gap:10px">
         <div style="display:flex;align-items:center;justify-content:space-between">
-          <strong style="font-size:13px">${editingProf ? `Editar Conta · ${escapeHtml(editingProf.name)}` : "Adicionar Conta por Chave de API"}</strong>
+          <strong style="font-size:var(--fs-title)">${editingProf ? `Editar Conta · ${escapeHtml(editingProf.name)}` : "Adicionar Conta por Chave de API"}</strong>
           <button type="button" class="mini" id="prof-cancel-edit">Cancelar</button>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
           <div style="display:flex;flex-direction:column;gap:4px">
-            <label for="prof-provider" style="font-size:11.5px;color:var(--text-dim);font-weight:600">Provedor</label>
-            <select id="prof-provider" ${editingProf ? "disabled" : ""} style="padding:7px 10px;font-size:12.5px">
+            <label for="prof-provider" style="font-size:var(--fs-meta);color:var(--text-dim);font-weight:600">Provedor</label>
+            <select id="prof-provider" ${editingProf ? "disabled" : ""} style="padding:7px 10px;font-size:var(--fs-body)">
               ${Object.entries(nonAgyProvs).map(([id, lbl]) => `<option value="${id}" ${curProv === id ? "selected" : ""}>${escapeHtml(lbl)}</option>`).join("")}
             </select>
           </div>
           <div style="display:flex;flex-direction:column;gap:4px">
-            <label for="prof-name" style="font-size:11.5px;color:var(--text-dim);font-weight:600">Identificação / E-mail</label>
-            <input id="prof-name" value="${escapeHtml(editingProf?.name || "")}" placeholder="ex.: OpenRouter Reserva ou email@empresa.com" style="padding:7px 10px;font-size:12.5px" />
+            <label for="prof-name" style="font-size:var(--fs-meta);color:var(--text-dim);font-weight:600">Identificação / E-mail</label>
+            <input id="prof-name" value="${escapeHtml(editingProf?.name || "")}" placeholder="ex.: OpenRouter Reserva ou email@empresa.com" style="padding:7px 10px;font-size:var(--fs-body)" />
           </div>
         </div>
         ${keyFields}
@@ -582,22 +597,29 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
     { id: "typesafe", label: "TypeSafe AI (Jev Oficial)" },
   ];
   const disabledMap = ov?.disabledProviders || {};
+  const scanned = new Map((state.providersScan?.providers || []).map((p) => [p.id, p]));
   const activeProvidersCardHtml = `
     <div class="provider-switch-card">
       <div class="provider-switch-head">
         <div>
-          <strong class="provider-switch-card-title">Provedores Ativos</strong>
-          <div class="dim provider-switch-card-sub">Desative qualquer provedor sem perder chaves ou contas salvas — o Jev e os seletores param de usá-lo até você reativar.</div>
+          <strong class="provider-switch-card-title">Quais IAs usar</strong>
+          <div class="dim provider-switch-card-sub">Desligue uma IA sem perder a conta ou a chave salva: ela some das listas até você ligar de novo.</div>
         </div>
       </div>
       <div class="provider-switch-grid">
         ${toggleableProviders.map((prov) => {
           const isDisabled = Boolean(disabledMap[prov.id]);
+          const status = providerSwitchStatus({
+            disabled: isDisabled,
+            scanning: state.providersScanning,
+            scan: scanned.get(prov.id),
+            hasReadyAccount: profilesList.some((p) => p.provider === prov.id && p.ready),
+          });
           return `
             <label class="provider-switch-row ${isDisabled ? "is-disabled" : ""}">
               <div class="provider-switch-info">
                 <span class="provider-switch-name">${escapeHtml(prov.label)}</span>
-                <span class="flow-pill ${isDisabled ? "neutral" : "approved"}">${isDisabled ? "Desativado" : "Ativo"}</span>
+                <span class="flow-pill ${status.cls}">${status.text}</span>
               </div>
               <span class="provider-switch">
                 <input type="checkbox" role="switch" data-provider-toggle="${escapeHtml(prov.id)}" ${isDisabled ? "" : "checked"} aria-label="Ativar ou desativar ${escapeHtml(prov.label)}" />
@@ -617,11 +639,11 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
         <div style="display:flex;align-items:center;gap:10px">
           <div style="width:36px;height:36px;border-radius:10px;background:var(--surface-elevated);border:1px solid var(--accent-border);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;color:var(--accent-strong);flex-shrink:0">G</div>
           <div>
-            <div style="font-weight:700;font-size:13.5px;color:var(--text)">Contas Google · Antigravity (agy)</div>
-            <div class="dim" style="font-size:11.5px">Se o token do <code>argon</code> acabar na Conta 1, o Jev mantém os outros modelos na Conta 1 e muda só o <code>argon</code> para a Conta 2.</div>
+            <div style="font-weight:700;font-size:var(--fs-title);color:var(--text)">Contas Google · Antigravity (agy)</div>
+            <div class="dim" style="font-size:var(--fs-meta)">Se o token do <code>argon</code> acabar na Conta 1, o Jev mantém os outros modelos na Conta 1 e muda só o <code>argon</code> para a Conta 2.</div>
           </div>
         </div>
-        <button type="button" class="primary" id="btn-connect-google-agy" style="padding:7px 14px;font-weight:600;font-size:12.5px;border-radius:8px;flex-shrink:0">
+        <button type="button" class="primary" id="btn-connect-google-agy" style="padding:7px 14px;font-weight:600;font-size:var(--fs-body);border-radius:8px;flex-shrink:0">
           ${icons.sparkle}<span>${state.agyOAuthWaitingCode ? "Reabrir Login Google" : "+ Logar Nova Conta Google"}</span>
         </button>
       </div>
@@ -629,15 +651,15 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
       ${state.agyOAuthWaitingCode ? `
         <div style="padding:12px 14px;border-radius:10px;background:var(--surface-panel);border:1px solid var(--accent-border);display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-            <strong style="font-size:12.5px;color:var(--accent-strong)">${icons.spinner} Aguardando seleção da Conta Google no navegador…</strong>
+            <strong style="font-size:var(--fs-body);color:var(--accent-strong)">${icons.spinner} Aguardando seleção da Conta Google no navegador…</strong>
             <button type="button" class="mini" id="btn-cancel-agy-oauth">Cancelar</button>
           </div>
-          <div class="dim" style="font-size:11.5px;line-height:1.45">
+          <div class="dim" style="font-size:var(--fs-meta);line-height:1.45">
             1. Escolha sua conta Google e clique em <strong>Continuar</strong> no navegador — o HiveMind recebe o retorno automaticamente em <code>localhost</code> e já salva na pasta isolada pelo e-mail.<br/>
             2. Caso seu navegador não redirecione sozinho, você também pode colar o código <code>4/0A…</code> ou a URL abaixo:
           </div>
           <div style="display:flex;gap:8px;align-items:center">
-            <input id="agy-oauth-code-input" type="text" value="${escapeHtml(state.agyOAuthCodeInput || "")}" placeholder="Opcional: cole aqui o código 4/0A... ou a URL de callback" style="flex:1;font-family:var(--mono);font-size:12px" />
+            <input id="agy-oauth-code-input" type="text" value="${escapeHtml(state.agyOAuthCodeInput || "")}" placeholder="Opcional: cole aqui o código 4/0A... ou a URL de callback" style="flex:1;font-family:var(--mono);font-size:var(--fs-label)" />
             <button type="button" class="mini" id="btn-paste-agy-oauth" title="Colar da área de transferência e conectar">Colar &amp; Conectar</button>
             <button type="button" class="primary mini" id="btn-submit-agy-oauth">${icons.check}<span>Confirmar Código</span></button>
           </div>
@@ -645,7 +667,7 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
       ` : ""}
 
       ${agyAccounts.length === 0 ? `
-        <div style="padding:14px;border-radius:10px;background:var(--surface-input);border:1px dashed var(--border);text-align:center;font-size:12px;color:var(--text-dim)">
+        <div style="padding:14px;border-radius:10px;background:var(--surface-input);border:1px dashed var(--border);text-align:center;font-size:var(--fs-label);color:var(--text-dim)">
           Nenhuma conta Google salva no Pool ainda. Clique em <strong>+ Logar Nova Conta Google</strong> acima para autenticar no navegador e salvar automaticamente pelo seu e-mail.
         </div>
       ` : `
@@ -658,14 +680,14 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
             return `
               <div style="padding:10px 12px;border-radius:10px;background:var(--bg-card);border:1px solid ${isActiveNow ? "var(--color-success-border)" : "var(--border)"};display:flex;align-items:center;justify-content:space-between;gap:10px">
                 <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
-                  <div style="width:32px;height:32px;border-radius:50%;background:${idx === 0 ? "var(--color-success-subtle)" : "var(--accent-subtle)"};border:1px solid ${idx === 0 ? "var(--color-success-border)" : "var(--accent-border)"};color:${idx === 0 ? "var(--color-success)" : "var(--accent-strong)"};display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;flex-shrink:0">${escapeHtml(initial)}</div>
+                  <div style="width:32px;height:32px;border-radius:50%;background:${idx === 0 ? "var(--color-success-subtle)" : "var(--accent-subtle)"};border:1px solid ${idx === 0 ? "var(--color-success-border)" : "var(--accent-border)"};color:${idx === 0 ? "var(--color-success)" : "var(--accent-strong)"};display:flex;align-items:center;justify-content:center;font-weight:700;font-size:var(--fs-title);flex-shrink:0">${escapeHtml(initial)}</div>
                   <div style="min-width:0;flex:1">
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                      <strong style="font-size:13px;color:var(--text)">${escapeHtml(email)}</strong>
+                      <strong style="font-size:var(--fs-title);color:var(--text)">${escapeHtml(email)}</strong>
                       <span class="flow-pill ${idx === 0 ? "approved" : "pending"}">${escapeHtml(rankBadge)}</span>
-                      <span style="font-size:10.5px;color:var(--green)">● Pasta isolada salva</span>
+                      <span style="font-size:var(--fs-tag);color:var(--green)">● Pasta isolada salva</span>
                     </div>
-                    <div class="dim" style="font-size:11px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                    <div class="dim" style="font-size:var(--fs-note);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                       Vault: <code>%APPDATA%\\HiveMind\\agy-profiles\\${escapeHtml(p.id)}\\oauth-session.json</code>
                     </div>
                   </div>
@@ -684,8 +706,8 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
     <div style="padding:12px 14px;border-radius:12px;background:var(--bg-card);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <div>
-          <strong style="font-size:12.5px">Outras Contas por Chave de API (OpenRouter, OpenCode, Claude, Cursor)</strong>
-          <div class="dim" style="font-size:11px">Opcional: cadastre chaves extras de reserva para failover automático.</div>
+          <strong style="font-size:var(--fs-body)">Outras Contas por Chave de API (OpenRouter, OpenCode, Claude, Cursor)</strong>
+          <div class="dim" style="font-size:var(--fs-note)">Opcional: cadastre chaves extras de reserva para trocar sozinho quando uma acabar.</div>
         </div>
         <button type="button" class="mini" id="prof-new">+ Adicionar Chave Extra</button>
       </div>
@@ -701,11 +723,11 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
                 <div style="min-width:0;flex:1">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <span class="tok-pill">${escapeHtml(provLabels[p.provider] || p.provider)}</span>
-                    <strong style="font-size:12.5px">${escapeHtml(p.name)}</strong>
+                    <strong style="font-size:var(--fs-body)">${escapeHtml(p.name)}</strong>
                     <span class="flow-pill pending">Conta #${idx + 1}</span>
-                    <span style="font-size:11px;color:${p.ready ? "var(--green)" : "var(--amber)"}">${p.ready ? "● Pronta" : "Pendente"}</span>
+                    <span style="font-size:var(--fs-note);color:${p.ready ? "var(--green)" : "var(--amber)"}">${p.ready ? "● Pronta" : "Pendente"}</span>
                   </div>
-                  ${maskedList ? `<div class="dim" style="font-size:11px;margin-top:2px">${maskedList}</div>` : ""}
+                  ${maskedList ? `<div class="dim" style="font-size:var(--fs-note);margin-top:2px">${maskedList}</div>` : ""}
                 </div>
                 <div style="display:flex;gap:5px;flex-shrink:0">
                   <button type="button" class="mini prof-edit" data-id="${escapeHtml(p.id)}">Editar</button>
@@ -718,12 +740,12 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
       ` : ""}
     </div>
   ` : tab === "global" ? `
-    <p class="dim" style="font-size:12px;margin-top:2px;margin-bottom:10px;line-height:1.5">
+    <p class="dim" style="font-size:var(--fs-label);margin-top:2px;margin-bottom:10px;line-height:1.5">
       Chaves globais padrão salvas fora do repositório (<code>api-keys.json</code> e credenciais OpenCode). Campos deixados em branco mantêm o valor já salvo; use o botão de lixeira para remover uma chave específica.
     </p>
-    ${state.apiKeysStatus?.["env_TYPESAFE_API_KEY"] ? `<div style="color:var(--amber);font-size:12px;margin-bottom:6px">A variável de ambiente <code>TYPESAFE_API_KEY</code> está definida no sistema e tem prioridade.</div>` : ""}
-    ${state.apiKeysStatus?.["env_OPENROUTER_API_KEY"] ? `<div style="color:var(--amber);font-size:12px;margin-bottom:6px">A variável de ambiente <code>OPENROUTER_API_KEY</code> está definida no sistema e tem prioridade.</div>` : ""}
-    ${state.apiKeysStatus?.["env_OPENCODE_API_KEY"] ? `<div style="color:var(--amber);font-size:12px;margin-bottom:6px">A variável de ambiente <code>OPENCODE_API_KEY</code> está definida no sistema e tem prioridade.</div>` : ""}
+    ${state.apiKeysStatus?.["env_TYPESAFE_API_KEY"] ? `<div style="color:var(--amber);font-size:var(--fs-label);margin-bottom:6px">A variável de ambiente <code>TYPESAFE_API_KEY</code> está definida no sistema e tem prioridade.</div>` : ""}
+    ${state.apiKeysStatus?.["env_OPENROUTER_API_KEY"] ? `<div style="color:var(--amber);font-size:var(--fs-label);margin-bottom:6px">A variável de ambiente <code>OPENROUTER_API_KEY</code> está definida no sistema e tem prioridade.</div>` : ""}
+    ${state.apiKeysStatus?.["env_OPENCODE_API_KEY"] ? `<div style="color:var(--amber);font-size:var(--fs-label);margin-bottom:6px">A variável de ambiente <code>OPENCODE_API_KEY</code> está definida no sistema e tem prioridade.</div>` : ""}
     <div class="form-grid">
       ${field("ak-TYPESAFE_API_KEY", "TYPESAFE_API_KEY", "TypeSafe AI Key (Jev · console.typesafe.ai):", "ts_… (TYPESAFE_API_KEY)", saved["TYPESAFE_API_KEY"])}
       ${field("ak-TYPESAFE_BASE_URL", "TYPESAFE_BASE_URL", "TypeSafe Base URL:", "https://api.typesafe.ai", saved["TYPESAFE_BASE_URL"])}
@@ -749,7 +771,7 @@ export function renderProvidersContentHtml(opts?: { inline?: boolean }): string 
     ${renderJevProviderHealthPanelHtml(state.providerHealth, state.providerHealthProbing)}
   `;
 
-  return `${inlineHeader}${bodyHtml}<div id="ak-modal-err" style="color:var(--red);font-size:12px;margin-top:4px;display:none"></div>`;
+  return `${inlineHeader}${bodyHtml}<div id="ak-modal-err" style="color:var(--red);font-size:var(--fs-label);margin-top:4px;display:none"></div>`;
 }
 
 export function bindProvidersContentEvents(rerender: () => void): void {
@@ -791,7 +813,9 @@ export function bindProvidersContentEvents(rerender: () => void): void {
           }
         }
         state.providersScan.connectedProviders = (state.providersScan.providers || []).filter((it) => !it.disabled && it.connected).length;
-        if (nextEnabled && state.apiKeysTab === "scan") {
+        // A varredura antiga marcou o provedor como desconectado; sem refazê-la
+        // uma conta que voltou a valer apareceria como "Sem conta".
+        if (nextEnabled) {
           void runProvidersScan();
         }
       }
@@ -1168,7 +1192,7 @@ function renderModalLayerInner() {
       <div class="modal-backdrop" id="confirm-modal-backdrop">
         <div class="modal-box" role="dialog" aria-modal="true" style="width:430px">
           <h3 class="modal-title">${escapeHtml(cm.title)}</h3>
-          <p style="font-size:12.5px;line-height:1.5;color:var(--text-dim)">${escapeHtml(cm.body)}</p>
+          <p style="font-size:var(--fs-body);line-height:1.5;color:var(--text-dim)">${escapeHtml(cm.body)}</p>
           <div class="modal-footer">
             <button id="confirm-modal-cancel">Cancelar</button>
             <button class="${cm.danger ? "danger" : "primary"}" id="confirm-modal-ok">${escapeHtml(cm.confirmLabel)}</button>
@@ -1238,10 +1262,10 @@ function renderModalLayerInner() {
         <div class="modal-box" style="width:420px">
           <h3 class="modal-title">${titles[pm.mode]}</h3>
           ${isDelete
-            ? `<p style="font-size:12.5px">Deseja excluir permanentemente <code>${escapeHtml(pm.targetRel)}</code>?</p>`
+            ? `<p style="font-size:var(--fs-body)">Deseja excluir permanentemente <code>${escapeHtml(pm.targetRel)}</code>?</p>`
             : `<input id="path-modal-input" placeholder="Ex: src/NovoArquivo.java" value="${escapeHtml(pm.value)}" />`
           }
-          <div id="path-modal-err" style="color:var(--red);font-size:12px;margin-top:8px;display:none"></div>
+          <div id="path-modal-err" style="color:var(--red);font-size:var(--fs-label);margin-top:8px;display:none"></div>
           <div class="modal-footer">
             <button id="path-modal-cancel">Cancelar</button>
             <button class="${isDelete ? "danger" : "primary"}" id="path-modal-confirm">${isDelete ? "Excluir" : "Confirmar"}</button>
@@ -1344,7 +1368,7 @@ function renderModalLayerInner() {
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap">
             <div>
               <h3 class="modal-title" style="margin:0;font-size:16px">Provedores &amp; Contas LLM</h3>
-              <div class="dim" style="font-size:11.5px;margin-top:2px">Gerencie contas Google (Antigravity), pool de chaves de API, chaves globais e faça varredura de todos os provedores.</div>
+              <div class="dim" style="font-size:var(--fs-meta);margin-top:2px">Gerencie contas Google (Antigravity), pool de chaves de API, chaves globais e faça varredura de todos os provedores.</div>
             </div>
             <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap">
               ${renderProvidersTabButtonsHtml()}
@@ -1392,7 +1416,7 @@ function renderModalLayerInner() {
       <div class="modal-backdrop" id="mb-modal-backdrop">
         <div class="modal-box" role="dialog" aria-modal="true" style="width:580px">
           <h3 class="modal-title">App Mobile — Continuar Trabalhos no Celular</h3>
-          <p class="dim" style="font-size:12px;margin-top:-4px;margin-bottom:10px;line-height:1.5">
+          <p class="dim" style="font-size:var(--fs-label);margin-top:-4px;margin-bottom:10px;line-height:1.5">
             Pareie o <strong>HiveMind Mobile</strong> para acompanhar equipes, responder aprovações e ver diffs.
             O motor continua no PC. Na mesma rede, use a LAN abaixo. De qualquer lugar, use o relay (os dois lados
             só abrem conexão de saída).
@@ -1409,12 +1433,12 @@ function renderModalLayerInner() {
                 <img src="${escapeHtml(qrSrc)}" alt="QR de pareamento" style="width:208px;height:208px;image-rendering:pixelated" />
               </div>
               <div style="flex:1;min-width:220px">
-                <label style="font-size:11px;color:var(--text-dim)">URLs (Tailscale primeiro):</label>
-                <div class="dim" style="font-family:var(--mono);font-size:11px;margin:4px 0 10px;word-break:break-all">
+                <label style="font-size:var(--fs-note);color:var(--text-dim)">URLs (Tailscale primeiro):</label>
+                <div class="dim" style="font-family:var(--mono);font-size:var(--fs-note);margin:4px 0 10px;word-break:break-all">
                   ${((pr?.urls) || []).map((u) => `<div>• ${escapeHtml(u)}</div>`).join("") || "—"}
                 </div>
-                <label style="font-size:11px;color:var(--text-dim)">Oferta de uso único</label>
-                <div class="dim" style="font-size:11px;margin:4px 0 10px">Válida até ${escapeHtml(pr?.exp ? new Date(pr.exp * 1000).toLocaleString("pt-BR") : "—")}. Um resgate só.</div>
+                <label style="font-size:var(--fs-note);color:var(--text-dim)">Oferta de uso único</label>
+                <div class="dim" style="font-size:var(--fs-note);margin:4px 0 10px">Válida até ${escapeHtml(pr?.exp ? new Date(pr.exp * 1000).toLocaleString("pt-BR") : "—")}. Um resgate só.</div>
                 <div style="display:flex;gap:6px;align-items:center;margin:4px 0 10px">
                   <button id="mb-copy" class="mini" type="button">Copiar oferta</button>
                 </div>
@@ -1422,19 +1446,19 @@ function renderModalLayerInner() {
               </div>
             </div>
           ` : `
-            <div class="dim" style="font-size:12px;padding:12px;border:1px dashed var(--border);border-radius:8px;text-align:center">
+            <div class="dim" style="font-size:var(--fs-label);padding:12px;border:1px dashed var(--border);border-radius:8px;text-align:center">
               ${mb?.running ? "Gerando QR…" : "Ligue o Bridge para exibir o QR de pareamento."}
             </div>
           `}
           <div class="relay-panel">
             <h4 class="relay-title">Acesso remoto</h4>
-            <p class="dim" style="font-size:12px;line-height:1.5;margin:0 0 10px">
+            <p class="dim" style="font-size:var(--fs-label);line-height:1.5;margin:0 0 10px">
               Entre na conta do relay que você hospeda. Esta IDE e o celular se conectam a ele por
               <strong>WebSocket de saída</strong>. O tráfego do bridge vai cifrado de ponta a ponta; a LAN acima não muda.
             </p>
             <div id="relay-status-line" class="relay-status">${relayStatusLine()}</div>
             ${!state.relayStatus?.loggedIn ? `
-              <div class="dim" style="font-size:11px;line-height:1.45;margin:8px 0;padding:8px 10px;border:1px dashed var(--border);border-radius:6px">
+              <div class="dim" style="font-size:var(--fs-note);line-height:1.45;margin:8px 0;padding:8px 10px;border:1px dashed var(--border);border-radius:6px">
                 <strong>Primeiro acesso:</strong> o usuário inicial é criado no servidor do relay com
                 <code>HIVEMIND_SEED_EMAIL</code> / <code>HIVEMIND_SEED_PASSWORD</code> (ou gerado em
                 <code>initial-password.txt</code>) ou via CLI:
@@ -1456,9 +1480,9 @@ function renderModalLayerInner() {
             </div>
             ${state.relayStatus?.loggedIn ? `
               <details style="margin-top:10px;border:1px solid var(--border);border-radius:8px;padding:8px 10px">
-                <summary style="cursor:pointer;font-size:12px;font-weight:600">Gerenciar conta do relay (${escapeHtml(state.relayStatus.email)}${state.relayStatus.role ? ` · ${escapeHtml(state.relayStatus.role)}` : ""})</summary>
+                <summary style="cursor:pointer;font-size:var(--fs-label);font-weight:600">Gerenciar conta do relay (${escapeHtml(state.relayStatus.email)}${state.relayStatus.role ? ` · ${escapeHtml(state.relayStatus.role)}` : ""})</summary>
                 <div style="margin-top:10px">
-                  <div style="font-size:11px;font-weight:600;margin-bottom:6px">Trocar senha</div>
+                  <div style="font-size:var(--fs-note);font-weight:600;margin-bottom:6px">Trocar senha</div>
                   <div class="form-grid">
                     <label for="relay-cur-pass">Senha atual</label>
                     <input id="relay-cur-pass" type="password" placeholder="Senha atual" value="${escapeHtml(state.relayDraft.currentPassword)}" autocomplete="current-password" />
@@ -1471,7 +1495,7 @@ function renderModalLayerInner() {
                 </div>
                 ${state.relayStatus.role === "owner" ? `
                   <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
-                    <div style="font-size:11px;font-weight:600;margin-bottom:6px">Criar novo usuário (membro)</div>
+                    <div style="font-size:var(--fs-note);font-weight:600;margin-bottom:6px">Criar novo usuário (membro)</div>
                     <div class="form-grid">
                       <label for="relay-new-user-email">E-mail ou usuário</label>
                       <input id="relay-new-user-email" type="text" placeholder="novo.usuario ou email@exemplo" value="${escapeHtml(state.relayDraft.newUserEmail)}" autocomplete="off" />
@@ -1491,7 +1515,7 @@ function renderModalLayerInner() {
               </div>
             ` : ""}
             ${state.relayStatus?.linked ? `
-              <div class="dim" style="font-size:12px;margin-top:8px">
+              <div class="dim" style="font-size:var(--fs-label);margin-top:8px">
                 IDE vinculada${state.relayStatus.deviceName ? `: ${escapeHtml(state.relayStatus.deviceName)}` : ""}${state.relayStatus.e2e ? " · chave do celular instalada" : " · aguardando a chave do celular"}
                 <button class="mini" id="relay-unlink" type="button" style="margin-left:8px">Desvincular</button>
               </div>
@@ -1507,13 +1531,13 @@ function renderModalLayerInner() {
                 ${safeImageSrc(state.relayLink.qrDataUrl) ? `<img src="${escapeHtml(safeImageSrc(state.relayLink.qrDataUrl))}" alt="QR do acesso remoto" width="176" height="176" style="background:#fff;padding:6px;border-radius:8px" />` : ""}
                 <div>
                   <div style="font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:16px;letter-spacing:0.06em">${state.relayLink.code === "QR-LOGIN" ? "Escaneie no app do celular" : escapeHtml(state.relayLink.code)}</div>
-                  <div class="dim" style="font-size:11px;margin-top:4px">${state.relayLink.code === "QR-LOGIN" ? "Faz login automático no relay sem digitar URL, e-mail ou senha." : ""}</div>
-                  <div class="dim" style="font-size:11px;margin-top:4px">Expira ${escapeHtml(state.relayLink.expiresAt)}</div>
+                  <div class="dim" style="font-size:var(--fs-note);margin-top:4px">${state.relayLink.code === "QR-LOGIN" ? "Faz login automático no relay sem digitar URL, e-mail ou senha." : ""}</div>
+                  <div class="dim" style="font-size:var(--fs-note);margin-top:4px">Expira ${escapeHtml(state.relayLink.expiresAt)}</div>
                 </div>
               </div>
             ` : ""}
           </div>
-          <div id="mb-modal-err" style="color:var(--red);font-size:12px;margin-top:8px;display:none"></div>
+          <div id="mb-modal-err" style="color:var(--red);font-size:var(--fs-label);margin-top:8px;display:none"></div>
           <div class="modal-footer">
             <button id="mb-close">Fechar</button>
           </div>
@@ -1732,12 +1756,12 @@ function renderModalLayerInner() {
       <div class="modal-backdrop" id="gh-modal-backdrop">
         <div class="modal-box" role="dialog" aria-modal="true" style="width:540px">
           <h3 class="modal-title">Conector GitHub Nativo (API REST v2022-11-28)</h3>
-          <p class="dim" style="font-size:12px;margin-top:-4px;margin-bottom:10px">
+          <p class="dim" style="font-size:var(--fs-label);margin-top:-4px;margin-bottom:10px">
             O HiveMind conversa diretamente com a API oficial do GitHub (PRs, revisões, comentários inline no código, diffs e issues) — sem depender de wrappers frágeis de CLI.
             Se você já está logado no <code>gh</code>, o conector usa sua sessão via API nativa automaticamente; ou salve um Personal Access Token dedicado abaixo.
           </p>
-          <div style="font-size:12px;margin-bottom:8px"><strong>Status:</strong> ${statusBadge}</div>
-          ${gh?.remote ? `<div class="dim" style="font-size:11px;margin-bottom:10px;font-family:var(--mono);word-break:break-all">Remote: ${escapeHtml(gh.remote)}</div>` : ""}
+          <div style="font-size:var(--fs-label);margin-bottom:8px"><strong>Status:</strong> ${statusBadge}</div>
+          ${gh?.remote ? `<div class="dim" style="font-size:var(--fs-note);margin-bottom:10px;font-family:var(--mono);word-break:break-all">Remote: ${escapeHtml(gh.remote)}</div>` : ""}
           <div class="form-grid">
             <label>GitHub Token (PAT):</label>
             <input id="gh-api-token" type="password" placeholder="${gh?.source === "config" ? "Cole novo token para substituir…" : "ghp_… ou github_pat_… (escopos: repo, read:org)"}" autocomplete="off" />
@@ -1745,10 +1769,10 @@ function renderModalLayerInner() {
             <label>API Base URL:</label>
             <input id="gh-base-url" value="${escapeHtml(baseUrl)}" placeholder="https://api.github.com" />
           </div>
-          <div class="dim" style="font-size:11px;margin-top:8px;line-height:1.45">
+          <div class="dim" style="font-size:var(--fs-note);margin-top:8px;line-height:1.45">
             Prioridade de autenticação: <code>GITHUB_TOKEN</code>/<code>GH_TOKEN</code> → Token salvo neste conector (<code>github-connector.json</code>, fora do repo) → sessão <code>gh auth token</code>.
           </div>
-          <div id="gh-modal-err" style="color:var(--red);font-size:12px;margin-top:8px;display:none"></div>
+          <div id="gh-modal-err" style="color:var(--red);font-size:var(--fs-label);margin-top:8px;display:none"></div>
           <div class="modal-footer">
             ${gh?.source === "config" ? `<button class="danger mini" id="gh-clear-token">Remover Token Salvo</button>` : ""}
             <div class="spacer"></div>
@@ -1872,18 +1896,18 @@ function renderModalLayerInner() {
           <div style="overflow-y:auto;padding-right:4px;flex:1">
             ${wsRoot ? `
               <div style="padding:10px 12px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border);margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                <div style="font-size:12px">
+                <div style="font-size:var(--fs-label)">
                   <strong>Projeto atual:</strong> ${escapeHtml(state.project?.name || "")}
                   ${jira?.detectedOrg ? `<span class="dim"> · org Git: <code>${escapeHtml(jira.detectedOrg)}</code></span>` : `<span class="dim"> · sem org Git</span>`}
                   <div style="margin-top:3px">${statusBadge}</div>
                 </div>
-                <select id="jira-ws-bind" style="font-size:12px;padding:5px 8px;min-width:190px">
+                <select id="jira-ws-bind" style="font-size:var(--fs-label);padding:5px 8px;min-width:190px">
                   <option value="auto" ${!jira?.bindingMode ? "selected" : ""}>Auto (detectar pela org)</option>
                   <option value="none" ${jira?.bindingMode === "none" ? "selected" : ""}>Sem Jira neste projeto</option>
                   ${profiles.map((p) => `<option value="${escapeHtml(p.id)}" ${jira?.bindingMode === p.id ? "selected" : ""}>Fixar: ${escapeHtml(p.name)}</option>`).join("")}
                 </select>
               </div>
-            ` : `<div style="font-size:12px;margin-bottom:10px"><strong>Status:</strong> ${statusBadge}</div>`}
+            ` : `<div style="font-size:var(--fs-label);margin-bottom:10px"><strong>Status:</strong> ${statusBadge}</div>`}
 
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px">
               <button type="button" class="mini ${isNewMode || profiles.length === 0 ? "primary" : ""}" id="jira-profile-new">+ Novo Perfil Jira</button>
@@ -1924,15 +1948,15 @@ function renderModalLayerInner() {
               }
 
               <label></label>
-              <label style="display:flex;align-items:center;gap:6px;font-weight:400;font-size:12px;cursor:pointer">
+              <label style="display:flex;align-items:center;gap:6px;font-weight:400;font-size:var(--fs-label);cursor:pointer">
                 <input type="checkbox" id="jira-prof-default" ${selectedProfile?.isDefault ? "checked" : ""} />
                 Perfil padrão fallback (usado quando o projeto não bater com nenhuma org)
               </label>
             </div>
-            <div class="dim" style="font-size:11px;margin-top:8px;line-height:1.45">
+            <div class="dim" style="font-size:var(--fs-note);margin-top:8px;line-height:1.45">
               Quando há perfis com <strong>Orgs Git / Pastas</strong>, repositórios de outra organização sem regra vinculada ficam isolados sem Jira para evitar erros entre empresas.
             </div>
-            <div id="jira-modal-err" style="color:var(--red);font-size:12px;margin-top:8px;display:none"></div>
+            <div id="jira-modal-err" style="color:var(--red);font-size:var(--fs-label);margin-top:8px;display:none"></div>
           </div>
 
           <div class="modal-footer" style="margin-top:10px">
@@ -2123,7 +2147,7 @@ function renderModalLayerInner() {
       <div class="modal-backdrop" id="skill-editor-backdrop">
         <div class="modal-box" role="dialog" aria-modal="true" style="width:620px">
           <h3 class="modal-title">${ed.mode === "create" ? "Nova Skill Nativa da IDE" : `Editar Skill Nativa — ${escapeHtml(ed.name)}`}</h3>
-          <p class="dim" style="font-size:11.5px;margin-top:-6px;margin-bottom:10px">
+          <p class="dim" style="font-size:var(--fs-meta);margin-top:-6px;margin-bottom:10px">
             Skills nativas vivem em %LOCALAPPDATA%\\HiveMind\\skills e valem para todos os projetos.
             Comece com <code># Título</code> e uma frase dizendo <strong>quando usá-la</strong> — é isso que o Chefe lê para decidir se aplica à tarefa.
           </p>
@@ -2131,8 +2155,8 @@ function renderModalLayerInner() {
             <label>Nome:</label>
             <input id="skill-editor-name" value="${escapeHtml(ed.name)}" placeholder="ex: code-review" ${ed.mode === "edit" ? "disabled" : ""} />
           </div>
-          <textarea id="skill-editor-body" style="width:100%;height:300px;font-family:var(--mono);font-size:12px;line-height:1.5">${escapeHtml(ed.body)}</textarea>
-          <div id="skill-editor-err" style="color:var(--red);font-size:12px;margin-top:8px;display:none"></div>
+          <textarea id="skill-editor-body" style="width:100%;height:300px;font-family:var(--mono);font-size:var(--fs-label);line-height:1.5">${escapeHtml(ed.body)}</textarea>
+          <div id="skill-editor-err" style="color:var(--red);font-size:var(--fs-label);margin-top:8px;display:none"></div>
           <div class="modal-footer">
             <button id="skill-editor-cancel">Cancelar</button>
             <button class="primary" id="skill-editor-save">${icons.save}<span>Salvar Skill</span></button>
@@ -2183,7 +2207,7 @@ function renderModalLayerInner() {
     let bodyHtml = "";
     if (upd.status === "checking") {
       bodyHtml = `
-        <div class="dim" style="display:flex;align-items:center;gap:8px;padding:10px 0;font-size:12.5px">
+        <div class="dim" style="display:flex;align-items:center;gap:8px;padding:10px 0;font-size:var(--fs-body)">
           ${icons.spinner}
           <span>Verificando <code>manifest.json</code> no GitHub Releases…</span>
         </div>
@@ -2191,37 +2215,37 @@ function renderModalLayerInner() {
     } else if (upd.status === "error") {
       bodyHtml = `
         <div style="padding:10px 12px;border:1px solid var(--border);border-radius:6px;margin-bottom:10px">
-          <div style="color:var(--red);font-size:12.5px;margin-bottom:6px">Falha ao verificar atualizações: ${escapeHtml(upd.error)}</div>
+          <div style="color:var(--red);font-size:var(--fs-body);margin-bottom:6px">Falha ao verificar atualizações: ${escapeHtml(upd.error)}</div>
           <button type="button" class="mini" id="updates-retry">${icons.refresh}<span>Tentar novamente</span></button>
         </div>
       `;
     } else if (upd.status === "ready" && res) {
       if (!res.available) {
         bodyHtml = `
-          <div style="padding:10px 12px;border:1px solid var(--border);border-radius:6px;font-size:12.5px">
+          <div style="padding:10px 12px;border:1px solid var(--border);border-radius:6px;font-size:var(--fs-body)">
             <div>${icons.check} Você já está na versão mais recente (<code style="font-variant-numeric:tabular-nums">v${escapeHtml(res.currentVersion)}</code>).</div>
           </div>
         `;
       } else {
         const sizeMB = res.size ? `${(res.size / (1024 * 1024)).toFixed(1)} MB` : "—";
         bodyHtml = `
-          <div style="padding:10px 12px;border:1px solid var(--border);border-radius:6px;font-size:12.5px;display:flex;flex-direction:column;gap:6px">
+          <div style="padding:10px 12px;border:1px solid var(--border);border-radius:6px;font-size:var(--fs-body);display:flex;flex-direction:column;gap:6px">
             <div><strong>Nova versão disponível:</strong> <code style="font-variant-numeric:tabular-nums">v${escapeHtml(res.latestVersion)}</code> <span class="dim">(atual: <span style="font-variant-numeric:tabular-nums">v${escapeHtml(res.currentVersion)}</span>)</span></div>
             <div class="dim">Artefato: <code>${escapeHtml(res.artifactName || "installer")}</code> · <span style="font-variant-numeric:tabular-nums">${escapeHtml(sizeMB)}</span></div>
-            ${res.sha256 ? `<div class="dim" style="font-size:11px;font-family:var(--mono);word-break:break-all">SHA-256: ${escapeHtml(res.sha256)}</div>` : ""}
-            ${upd.downloadedPath ? `<div style="font-size:12px;word-break:break-all">${icons.check} Baixado e verificado em: <code>${escapeHtml(upd.downloadedPath)}</code></div>` : ""}
+            ${res.sha256 ? `<div class="dim" style="font-size:var(--fs-note);font-family:var(--mono);word-break:break-all">SHA-256: ${escapeHtml(res.sha256)}</div>` : ""}
+            ${upd.downloadedPath ? `<div style="font-size:var(--fs-label);word-break:break-all">${icons.check} Baixado e verificado em: <code>${escapeHtml(upd.downloadedPath)}</code></div>` : ""}
           </div>
         `;
       }
     } else {
-      bodyHtml = `<div class="dim" style="font-size:12.5px;padding:8px 0">Clique em Verificar para consultar o último release oficial.</div>`;
+      bodyHtml = `<div class="dim" style="font-size:var(--fs-body);padding:8px 0">Clique em Verificar para consultar o último release oficial.</div>`;
     }
     const canDownload = Boolean(upd.status === "ready" && res?.available && res.artifactName && res.downloadUrl && res.sha256 && !upd.downloading);
     layer.innerHTML = `
       <div class="modal-backdrop" id="updates-modal-backdrop">
         <div class="modal-box" role="dialog" aria-modal="true" style="width:520px">
           <h3 class="modal-title">Atualizações do HiveMind</h3>
-          <div class="dim" style="font-size:11.5px;margin-top:-6px;margin-bottom:10px;font-variant-numeric:tabular-nums">
+          <div class="dim" style="font-size:var(--fs-meta);margin-top:-6px;margin-bottom:10px;font-variant-numeric:tabular-nums">
             Versão instalada: <code>${escapeHtml(upd.version || res?.currentVersion || "dev")}</code>
           </div>
           ${bodyHtml}
@@ -2408,11 +2432,11 @@ function formatHealthUsdMicro(micro?: number): string {
 
 export function renderJevProviderHealthPanelHtml(list: ProviderHealthView[], probing: boolean): string {
   const rows = list.length === 0
-    ? `<div class="aiu-empty-note">Nenhum dado de circuito registrado ainda. Clique em "Sondar agora" para verificar a saúde em tempo real.</div>`
+    ? `<div class="aiu-empty-note">Ainda não há dados dos provedores. Clique em "Sondar agora" para verificar agora.</div>`
     : `<div class="aiu-health-list">${list.map((p) => {
         const st = String(p.state || "closed");
         const pillCls = st === "open" ? "changes_requested" : st === "half_open" ? "commented" : "approved";
-        const pillText = st === "open" ? "aberto (pausa)" : st === "half_open" ? "sondando" : "ativo";
+        const pillText = st === "open" ? "em pausa" : st === "half_open" ? "testando" : "funcionando";
         const details: string[] = [];
         if (p.reason) details.push(escapeHtml(p.reason));
         if (p.until) details.push(escapeHtml(formatResetCountdown(p.until)));
@@ -2449,7 +2473,7 @@ export function renderJevProviderHealthPanelHtml(list: ProviderHealthView[], pro
       <div class="aiu-card-head">
         <div class="aiu-card-title">
           <strong>Saúde dos Provedores (Jev)</strong>
-          <span class="aiu-muted-meta">circuit breaker · cooldown · teto diário</span>
+          <span class="aiu-muted-meta">situação · pausas · teto diário</span>
         </div>
         <button type="button" class="mini" id="aiu-probe-providers" ${probing ? "disabled" : ""}>
           ${probing ? icons.spinner : icons.refresh}
@@ -2605,7 +2629,7 @@ export function renderQuotaBarRowHtml(label: string, pct: number, rightText: str
 }
 
 export function renderLocalWindowRowHtml(label: string, win: { inputTokens: number; outputTokens: number; totalTokens: number; calls: number; oldestAt?: string }, capTokens: number, windowHours: number): string {
-  const tokStr = `${formatTokens(win.totalTokens)} tok`;
+  const tokStr = `${formatTokens(win.totalTokens)} tokens`;
   const callsStr = `${win.calls} chamada${win.calls === 1 ? "" : "s"}`;
   const releaseStr = formatRollingReleaseCountdown(win.oldestAt, windowHours);
   const detailParts = [
@@ -2677,9 +2701,9 @@ export function renderAgyAccountCardHtml(acc: AgyAccountQuota, local?: AIProvide
     ? `
       <div class="aiu-local-strip">
         <span>Telemetria HiveMind (todas as contas agy):</span>
-        <strong>5h: ${formatTokens(local.window5h.totalTokens)} tok (${local.window5h.calls}x)</strong>
+        <strong>5h: ${formatTokens(local.window5h.totalTokens)} tokens (${local.window5h.calls}x)</strong>
         <span>·</span>
-        <strong>7d: ${formatTokens(local.windowWeekly.totalTokens)} tok (${local.windowWeekly.calls}x)</strong>
+        <strong>7d: ${formatTokens(local.windowWeekly.totalTokens)} tokens (${local.windowWeekly.calls}x)</strong>
       </div>
     `
     : "";
@@ -2689,7 +2713,7 @@ export function renderAgyAccountCardHtml(acc: AgyAccountQuota, local?: AIProvide
         ${renderLocalWindowRowHtml("Janela de 5h", local.window5h, local.limits.fiveHourTokens || 0, 5)}
         ${renderLocalWindowRowHtml("Janela Semanal (7 dias)", local.windowWeekly, local.limits.weeklyTokens || 0, 24 * 7)}
       `
-      : `<div class="dim" style="font-size:11.5px">Sem cota oficial nesta conta.</div>`);
+      : `<div class="dim" style="font-size:var(--fs-meta)">Sem cota oficial nesta conta.</div>`);
   return `
     <div class="aiu-card">
       <div class="aiu-card-head">
@@ -2731,9 +2755,9 @@ export function renderProviderUsageCardHtml(p: AIProviderUsage, rep: AIUsageRepo
     const localSub = `
       <div class="aiu-local-strip">
         <span>Telemetria HiveMind:</span>
-        <strong>5h: ${formatTokens(p.window5h.totalTokens)} tok (${p.window5h.calls}x)</strong>
+        <strong>5h: ${formatTokens(p.window5h.totalTokens)} tokens (${p.window5h.calls}x)</strong>
         <span>·</span>
-        <strong>7d: ${formatTokens(p.windowWeekly.totalTokens)} tok (${p.windowWeekly.calls}x)</strong>
+        <strong>7d: ${formatTokens(p.windowWeekly.totalTokens)} tokens (${p.windowWeekly.calls}x)</strong>
       </div>
     `;
 
@@ -2796,9 +2820,9 @@ export function renderProviderUsageCardHtml(p: AIProviderUsage, rep: AIUsageRepo
     const localSub = `
       <div class="aiu-local-strip">
         <span>Telemetria HiveMind:</span>
-        <strong>5h: ${formatTokens(p.window5h.totalTokens)} tok (${p.window5h.calls}x)</strong>
+        <strong>5h: ${formatTokens(p.window5h.totalTokens)} tokens (${p.window5h.calls}x)</strong>
         <span>·</span>
-        <strong>7d: ${formatTokens(p.windowWeekly.totalTokens)} tok (${p.windowWeekly.calls}x)</strong>
+        <strong>7d: ${formatTokens(p.windowWeekly.totalTokens)} tokens (${p.windowWeekly.calls}x)</strong>
       </div>
     `;
 
@@ -2871,13 +2895,15 @@ function renderAIUsageKpiStripHtml(rep: AIUsageReport | null, health: ProviderHe
   const configuredHealth = (health || []).filter((p) => p.hasCredential);
   const readyCount = configuredHealth.filter((p) => p.state !== "open").length;
   const openCount = configuredHealth.filter((p) => p.state === "open").length;
-  const provVal = configuredHealth.length > 0
+  // O medidor de saúde conta programas instalados mesmo sem login.
+  const noAI = hasNoConnectedAI();
+  const provVal = noAI ? "Nenhum" : configuredHealth.length > 0
     ? `${readyCount}/${configuredHealth.length} prontos`
     : `${(rep?.providers || []).length} monitorados`;
-  const provSub = openCount > 0
+  const provSub = noAI ? "Conecte uma IA em Configurar" : openCount > 0
     ? `${openCount} em pausa/cooldown`
-    : (configuredHealth.length > 0 ? "Todos os circuitos fechados" : "Conecte contas no Pool");
-  const provTone = configuredHealth.length > 0 && openCount === configuredHealth.length
+    : (configuredHealth.length > 0 ? "Tudo funcionando" : "Conecte contas no Pool");
+  const provTone = noAI ? "neutral" : configuredHealth.length > 0 && openCount === configuredHealth.length
     ? "danger"
     : openCount > 0 ? "warn" : "ok";
 
@@ -2901,7 +2927,7 @@ function renderAIUsageKpiStripHtml(rep: AIUsageReport | null, health: ProviderHe
       <div class="aiu-kpi-card">
         <div class="aiu-kpi-label">Tokens (janela 5h)</div>
         <div class="aiu-kpi-val">${formatTokens(total5h)}</div>
-        <div class="aiu-kpi-sub">7 dias: ${formatTokens(total7d)} tok</div>
+        <div class="aiu-kpi-sub">7 dias: ${formatTokens(total7d)} tokens</div>
       </div>
       <div class="aiu-kpi-card">
         <div class="aiu-kpi-label">Custo USD (30d)</div>
@@ -2955,7 +2981,7 @@ function renderCostBreakdownCardHtml(rep: AIUsageReport | null): string {
     `;
   }
   const roleChips = roles
-    .map((r) => `<span class="aiu-cost-chip"><span>${escapeHtml(r.role)}</span><strong>${formatMicroUsd(r.costMicroUsd)}</strong><span class="dim">${formatTokens(r.totalTokens)} tok</span></span>`)
+    .map((r) => `<span class="aiu-cost-chip"><span>${escapeHtml(r.role)}</span><strong>${formatMicroUsd(r.costMicroUsd)}</strong><span class="dim">${formatTokens(r.totalTokens)} tokens</span></span>`)
     .join("");
   const agentRows = agents
     .slice(0, 10)
@@ -3034,7 +3060,7 @@ export function renderAIUsagePageHtml(): string {
               <span class="aiu-head-icon">${icons.aiUsage}</span>
               <h2>Cotas & Uso das IAs</h2>
             </div>
-            <p class="aiu-page-subtitle">Acompanhe tokens restantes por provedor e conta, saúde do failover e custos acumulados.</p>
+            <p class="aiu-page-subtitle">Acompanhe tokens restantes por provedor e conta, situação dos provedores e custos acumulados.</p>
           </div>
           <div class="tc-header-actions">
             <button type="button" class="mini" id="aiu-refresh" ${m.loading ? "disabled" : ""} aria-label="Atualizar cotas e uso das IAs">

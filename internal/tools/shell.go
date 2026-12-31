@@ -23,7 +23,7 @@ import (
 type shellArgs struct {
 	Command     string `json:"command" jsonschema:"Comando em formato argv, por exemplo: go test ./..."`
 	Dir         string `json:"dir,omitempty" jsonschema:"Diretório relativo ao workspace. Vazio usa a raiz do agente."`
-	Unsandboxed bool   `json:"unsandboxed,omitempty" jsonschema:"Se true, pede para rodar na sessão do host, sem sandbox. Só vale em Full Acesso ou com confirmação. O padrão é a sandbox."`
+	Unsandboxed bool   `json:"unsandboxed,omitempty" jsonschema:"Se true, pede para rodar na sessão do host, sem sandbox. Só vale em Acesso total ou com confirmação. O padrão é a sandbox."`
 }
 
 // applyShellPolicy installs the shell confirmer for the permission mode.
@@ -70,7 +70,7 @@ func (d Deps) shellBlocksGitWrite() bool {
 }
 
 func (d Deps) shellDescription() string {
-	desc := "Terminal da sessão: run_shell é a única ferramenta de terminal. Por padrão executa na sandbox do sistema, com argv explícito. unsandboxed=true, ou shell_unsandboxed no time, roda na sessão do host só em Full Acesso ou com confirmação, e avisa que está sem sandbox. Se o comando estiver fora da lista, a ferramenta recusa e diz o motivo. Comandos perigosos (incluindo gh que comenta ou altera issue, PR ou repositório) e linhas com metacaractere só rodam depois da aprovação do usuário. O ambiente do processo não leva tokens nem chaves."
+	desc := "Terminal da sessão: run_shell é a única ferramenta de terminal. Por padrão executa na sandbox do sistema, com argv explícito. unsandboxed=true, ou shell_unsandboxed no time, roda na sessão do host só em Acesso total ou com confirmação, e avisa que está sem sandbox. Se o comando estiver fora da lista, a ferramenta recusa e diz o motivo. Comandos perigosos (incluindo gh que comenta ou altera issue, PR ou repositório) e linhas com metacaractere só rodam depois da aprovação do usuário. O ambiente do processo não leva tokens nem chaves."
 	if d.shellBlocksGitWrite() {
 		desc += " git commit, push, merge e gh pr/api continuam bloqueados neste modo."
 	}
@@ -140,7 +140,7 @@ func (d Deps) runShellUnsandboxed(ctx context.Context, dir, command string) (str
 		}
 		prompt := unsandboxedWarning + "\n" + command
 		if ask == nil || !ask(prompt) {
-			return "", fmt.Errorf("execução sem sandbox recusada: exige Full Acesso ou confirmação")
+			return "", fmt.Errorf("execução sem sandbox recusada: exige Acesso total ou confirmação")
 		}
 	}
 	log.Printf("squad run_shell SEM sandbox; o ambiente não leva segredos do cofre")

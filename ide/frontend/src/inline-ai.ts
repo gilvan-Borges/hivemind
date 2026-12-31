@@ -75,13 +75,13 @@ export function toggleGhostText(): void {
     clearPendingGhostTimer();
     clearGhostText();
     void api()?.CancelInlineAI?.();
-    setStatus("Ghost Text inline desativado.");
+    setStatus("Sugestões ao digitar desligadas.");
   } else {
     void refreshInlineAIStatus();
     if (state.inlineAIStatus && !state.inlineAIStatus.ghostAvailable) {
-      toast(state.inlineAIStatus.ghostReason || "Configure um provider HTTP (ex.: OpenCode) para ativar o Ghost Text.", "info");
+      toast(state.inlineAIStatus.ghostReason || "Conecte uma IA por chave (ex.: OpenCode) para receber sugestões ao digitar.", "info");
     } else {
-      setStatus(`Ghost Text ativo (${state.inlineAIStatus?.ghostModel || "HTTP"}).`);
+      setStatus(`Sugestões ao digitar ligadas (${state.inlineAIStatus?.ghostModel || "HTTP"}).`);
     }
   }
   updateStatusBar();
@@ -94,10 +94,10 @@ export function toggleGhostText(): void {
 
 export function ghostButtonTitle(): string {
   const st = state.inlineAIStatus;
-  if (!state.ghostTextEnabled) return "Ghost Text desligado — clique para ativar (Tab aceita sugestão)";
-  if (st && !st.ghostAvailable) return st.ghostReason || "Ghost Text indisponível (requer provider HTTP)";
+  if (!state.ghostTextEnabled) return "Sugestões ao digitar desligadas — clique para ligar (Tab aceita)";
+  if (st && !st.ghostAvailable) return st.ghostReason || "Sugestões ao digitar indisponíveis (precisa de uma IA conectada por chave)";
   const mod = st?.ghostModel ? ` · ${st.ghostModel}` : "";
-  return `Ghost Text ativo${mod} (Tab aceita, Ctrl+→ aceita palavra, Esc dispensa)`;
+  return `Sugestões ao digitar ligadas${mod} (Tab aceita, Ctrl+→ aceita palavra, Esc dispensa)`;
 }
 
 /** Agenda uma sugestão Ghost Text após pausa de digitação no CodeMirror. */
@@ -270,8 +270,8 @@ export function renderInlineEditBar(): void {
       <div class="inline-edit-preview">
         <div class="inline-edit-preview-bar">
           <span class="dim">Prévia do diff</span>
-          <span style="color:var(--green);font-family:var(--mono);font-size:11px">+${ed.result.added}</span>
-          <span style="color:var(--red);font-family:var(--mono);font-size:11px">-${ed.result.removed}</span>
+          <span style="color:var(--green);font-family:var(--mono);font-size:var(--fs-note)">+${ed.result.added}</span>
+          <span style="color:var(--red);font-family:var(--mono);font-size:var(--fs-note)">-${ed.result.removed}</span>
           ${modelTag ? `<span class="tok-pill">${escapeHtml(modelTag)}</span>` : ""}
           <div class="spacer"></div>
           <button type="button" class="mini" id="ie-retry">Refinar</button>
@@ -504,9 +504,9 @@ export function renderEditorReviewBar(): void {
   bar.innerHTML = `
     <div class="editor-review-banner">
       <span class="tok-pill">${icons.gitSmall}<span>${hunks.length} bloco(s) pendente(s)</span></span>
-      <span style="color:var(--green);font-family:var(--mono);font-size:11px">+${diff.added}</span>
-      <span style="color:var(--red);font-family:var(--mono);font-size:11px">-${diff.removed}</span>
-      <span class="dim" style="font-size:11.5px">Revise bloco a bloco direto no código</span>
+      <span style="color:var(--green);font-family:var(--mono);font-size:var(--fs-note)">+${diff.added}</span>
+      <span style="color:var(--red);font-family:var(--mono);font-size:var(--fs-note)">-${diff.removed}</span>
+      <span class="dim" style="font-size:var(--fs-meta)">Revise bloco a bloco direto no código</span>
       <div class="spacer"></div>
       <button type="button" class="mini ${state.inlineReviewEnabled ? "primary" : ""}" id="btn-review-toggle">${state.inlineReviewEnabled ? "Ocultar Blocos" : "Mostrar Blocos"}</button>
       <button type="button" class="mini primary" id="btn-review-accept-all">${icons.check}<span>Aceitar Arquivo</span></button>

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderIdeSettingsPageHtml } from "./ide-settings";
+import { providerSwitchStatus } from "./modals";
 import { residentState } from "./resident";
 import { IDE_SETTINGS_TAB_KEY, state } from "./state";
 import type { ResidentStatus } from "./types";
@@ -153,5 +154,25 @@ describe("Configurações Globais da IDE (ide-settings)", () => {
     const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
     const navBtnBlock = css.match(/\.ide-settings-nav-btn\s*\{[^}]*\}/);
     expect(navBtnBlock?.[0]).toContain("justify-content: flex-start;");
+  });
+});
+
+describe("providerSwitchStatus", () => {
+  const on = { disabled: false, scanning: false, hasReadyAccount: false };
+
+  it("só diz Conectado quando há conta", () => {
+    expect(providerSwitchStatus({ ...on, scan: { connected: false } }).text).toBe("Sem conta");
+    expect(providerSwitchStatus({ ...on, scan: { connected: true } }).text).toBe("Conectado");
+    expect(providerSwitchStatus({ ...on, scan: { connected: false }, hasReadyAccount: true }).text).toBe("Conectado");
+  });
+
+  it("não afirma que falta conta antes de verificar", () => {
+    expect(providerSwitchStatus({ ...on, scanning: true }).text).toBe("Verificando…");
+    expect(providerSwitchStatus({ ...on, scanning: true, scan: { connected: false } }).text).toBe("Verificando…");
+    expect(providerSwitchStatus(on).text).toBe("Ligado");
+  });
+
+  it("desligado vence qualquer conta", () => {
+    expect(providerSwitchStatus({ ...on, disabled: true, hasReadyAccount: true }).text).toBe("Desligado");
   });
 });

@@ -295,7 +295,7 @@ func ForResidentPhase2(broker ResidentBroker) ([]tool.Tool, error) {
 
 	if err := add(functiontool.New(functiontool.Config{
 		Name:        "browser_open",
-		Description: "Abre uma URL http(s) no browser da sessão real. Só funciona com experimentalUnisolated ligado. Roda SEM isolamento, pede confirmação fora de Full Acesso, ignora perfil e não lê o cofre.",
+		Description: "Abre uma URL http(s) no browser da sessão real. Só funciona com experimentalUnisolated ligado. Roda SEM isolamento, pede confirmação fora de Acesso total, ignora perfil e não lê o cofre.",
 	}, func(ctx agent.Context, args struct {
 		URL string `json:"url" jsonschema:"URL http ou https. Sem usuário nem senha na URL."`
 	}) (textResult, error) {
@@ -310,7 +310,7 @@ func ForResidentPhase2(broker ResidentBroker) ([]tool.Tool, error) {
 
 	if err := add(functiontool.New(functiontool.Config{
 		Name:        "desktop_click",
-		Description: "Clica na sessão real nas coordenadas x,y. Só funciona com experimentalUnisolated ligado. Roda SEM isolamento, pede confirmação fora de Full Acesso e não lê o cofre.",
+		Description: "Clica na sessão real nas coordenadas x,y. Só funciona com experimentalUnisolated ligado. Roda SEM isolamento, pede confirmação fora de Acesso total e não lê o cofre.",
 	}, func(ctx agent.Context, args struct {
 		X int `json:"x" jsonschema:"Coordenada horizontal em pixels."`
 		Y int `json:"y" jsonschema:"Coordenada vertical em pixels."`
@@ -326,7 +326,7 @@ func ForResidentPhase2(broker ResidentBroker) ([]tool.Tool, error) {
 
 	if err := add(functiontool.New(functiontool.Config{
 		Name:        "desktop_type",
-		Description: "Digita texto na sessão real. Só funciona com experimentalUnisolated ligado. Roda SEM isolamento, pede confirmação fora de Full Acesso e não lê o cofre.",
+		Description: "Digita texto na sessão real. Só funciona com experimentalUnisolated ligado. Roda SEM isolamento, pede confirmação fora de Acesso total e não lê o cofre.",
 	}, func(ctx agent.Context, args struct {
 		Text string `json:"text" jsonschema:"Texto a digitar na janela em foco. Não envie segredo."`
 	}) (textResult, error) {

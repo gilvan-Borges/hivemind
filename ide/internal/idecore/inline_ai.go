@@ -118,7 +118,7 @@ func ResolveInlineModel(workspaceDir, requestedModel string, requireHTTP bool) (
 	if spec := strings.TrimSpace(requestedModel); spec != "" {
 		prov := team.NormalizeProvider("", spec)
 		if requireHTTP && !isHTTPInlineProvider(prov) {
-			return "", "", fmt.Sprintf("Ghost text requer provider HTTP (OpenCode, OpenAI, Anthropic ou Gemini); modelo %q usa subprocesso %s.", spec, prov)
+			return "", "", fmt.Sprintf("As sugestões ao digitar precisam de uma IA conectada por chave (OpenCode, OpenAI, Anthropic ou Gemini); o modelo %q usa o programa %s.", spec, prov)
 		}
 		return prov, spec, ""
 	}
@@ -173,7 +173,7 @@ func ResolveInlineModel(workspaceDir, requestedModel string, requireHTTP bool) (
 	}
 
 	if requireHTTP {
-		return "", "", "Ghost text requer um provider HTTP configurado (ex.: Token OpenCode Zen, OPENAI_API_KEY, ANTHROPIC_API_KEY ou GEMINI_API_KEY)."
+		return "", "", "As sugestões ao digitar precisam de uma IA conectada por chave (OpenCode, OpenAI, Anthropic ou Gemini)."
 	}
 
 	// Ctrl+K Inline Edit fallback: reuse configured developer or chief model (even agy).

@@ -107,7 +107,7 @@ export function renderDesignModePopoverHtml(): string {
     contentHtml = `<div class="dim" style="padding:8px">Nenhuma página aberta encontrada no Chrome DevTools MCP. Ative <code>chrome-devtools</code> no painel MCP e abra uma aba no navegador.</div>`;
   } else {
     contentHtml = `
-      <label class="dim" style="font-size:11px">Aba do Chrome:</label>
+      <label class="dim" style="font-size:var(--fs-note)">Aba do Chrome:</label>
       <select id="dm-page-select" class="wt-input">
         ${pages
           .map(

@@ -93,7 +93,7 @@ func TestSquadShellUnsandboxedNeedsConfirmOrFullAccess(t *testing.T) {
 		Shell:    sh,
 		Sandbox:  sb,
 		Confirm: func(string) bool {
-			t.Fatal("Full Acesso não pede o aviso de novo")
+			t.Fatal("Acesso total não pede o aviso de novo")
 			return false
 		},
 	})

@@ -565,7 +565,7 @@ function renderProblemsBodyHtml(): string {
       <div class="problems-body">
         <div class="problems-empty">
           <span>Nenhum problema detectado${state.problemsLastCmd ? ` (${escapeHtml(state.problemsLastCmd)})` : ""}.</span>
-          ${lspHint ? `<span class="dim" style="font-size:11px">${escapeHtml(lspHint)}</span>` : ""}
+          ${lspHint ? `<span class="dim" style="font-size:var(--fs-note)">${escapeHtml(lspHint)}</span>` : ""}
         </div>
       </div>
     `;

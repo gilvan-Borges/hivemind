@@ -42,10 +42,10 @@ describe("seletor de provedor Jev", () => {
     ], false);
     expect(html).toContain("Saúde dos Provedores (Jev)");
     expect(html).toContain("openrouter");
-    expect(html).toContain("aberto (pausa)");
+    expect(html).toContain("em pausa");
     expect(html).toContain("rate_limit");
     expect(html).toContain("$0.50/$2.00");
-    expect(html).toContain("ativo");
+    expect(html).toContain("funcionando");
     expect(html).not.toContain("Todos os provedores configurados estão esgotados");
 
     const allDownHtml = renderJevProviderHealthPanelHtml([

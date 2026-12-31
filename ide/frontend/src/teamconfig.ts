@@ -1,6 +1,6 @@
 import { icons } from "./icons";
 import type { AgentRuntime, PermissionMode, SkillTargetRole, TeamLane } from "./types";
-import { escapeHtml, exactTokens, formatElapsedDuration, roleLabelPt, runModeLabel } from "./utils";
+import { escapeHtml, exactTokens, formatElapsedDuration, permissionOptionsHtml, roleLabelPt, runModeLabel } from "./utils";
 import { refreshSessions } from "./boot";
 import { renderTokenBar } from "./chat";
 import { openFileInEditor, renderEditorBody, renderEditorTabs } from "./editor";
@@ -149,7 +149,7 @@ function formatMissionHeaderSummaryHtml(lane: TeamLane | undefined, projTotal: n
   const sessSaved = lane?.sessionSavedTokens || 0;
   const sessReal = Math.max(0, sessBruto - sessCache);
   const avoided = sessCache + sessSaved;
-  return `Modo ativo: <strong>${escapeHtml(runModeLabel(state.runMode))}</strong> · Sessão: <strong>${exactTokens(sessBruto)} tok</strong> (Real: <strong>${exactTokens(sessReal)}</strong> · Cache: <strong>${exactTokens(sessCache)}</strong> · Evitados: <strong>~${exactTokens(avoided)}</strong>) · Projeto: <strong>${exactTokens(projTotal)} tok</strong>`;
+  return `Modo: <strong>${escapeHtml(runModeLabel(state.runMode))}</strong> · Sessão: <strong>${exactTokens(sessBruto)} tokens</strong> (Real: <strong>${exactTokens(sessReal)}</strong> · Cache: <strong>${exactTokens(sessCache)}</strong> · Evitados: <strong>~${exactTokens(avoided)}</strong>) · Projeto: <strong>${exactTokens(projTotal)} tokens</strong>`;
 }
 
 function formatAgentInOutText(a: { inTokens: number; outTokens: number; cachedReadTokens?: number; savedTokens?: number }): string {
@@ -194,7 +194,7 @@ export function renderMissionBoardHtml(): string {
             <div class="mc-agent-card ${effStatus}" data-mc-card="${escapeHtml(a.name)}">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                 <div>
-                  <div style="font-size:13px;font-weight:700;color:var(--text)">${escapeHtml(a.name)}</div>
+                  <div style="font-size:var(--fs-title);font-weight:700;color:var(--text)">${escapeHtml(a.name)}</div>
                   <div class="dim">${escapeHtml(roleLabelPt(a.role))}</div>
                 </div>
                 <span class="status-pill ${effStatus}" data-mc-pill="${escapeHtml(a.name)}">
@@ -203,7 +203,7 @@ export function renderMissionBoardHtml(): string {
               </div>
 
               <div>
-                <div class="dim" style="font-size:10.5px;margin-bottom:4px">Provedor e Modelo LLM (troca imediata):</div>
+                <div class="dim" style="font-size:var(--fs-tag);margin-bottom:4px">Provedor e Modelo LLM (troca imediata):</div>
                 ${renderModelPickerPairHtml({
                   pairKey: `mc-${a.name}`,
                   dataAttr: "data-mc-agent-model",
@@ -214,15 +214,15 @@ export function renderMissionBoardHtml(): string {
                 })}
               </div>
 
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;font-family:var(--mono)">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:var(--fs-note);font-family:var(--mono)">
                 <span class="dim" data-mc-activity="${escapeHtml(a.name)}">${a.tool ? `Ativo: ${escapeHtml(a.tool)}` : `${a.calls} chamada(s)`}</span>
-                <span style="color:var(--accent)" data-mc-tok="${escapeHtml(a.name)}">${exactTokens(a.tokens)} tok (${pct}%)</span>
+                <span style="color:var(--accent)" data-mc-tok="${escapeHtml(a.name)}">${exactTokens(a.tokens)} tokens (${pct}%)</span>
               </div>
-              ${a.routeModel ? `<div class="dim" style="font-size:10.5px;font-family:var(--mono)">Jev: ${escapeHtml(a.routeModel)}${a.routeTier ? ` (${escapeHtml(a.routeTier)})` : ""}</div>` : ""}
+              ${a.routeModel ? `<div class="dim" style="font-size:var(--fs-tag);font-family:var(--mono)">Jev: ${escapeHtml(a.routeModel)}${a.routeTier ? ` (${escapeHtml(a.routeTier)})` : ""}</div>` : ""}
               <div class="mc-tok-track">
                 <div class="mc-tok-fill" data-mc-fill="${escapeHtml(a.name)}" style="width:${pct}%"></div>
               </div>
-              <div class="dim" style="font-size:10.5px;font-family:var(--mono)" data-mc-inout="${escapeHtml(a.name)}">
+              <div class="dim" style="font-size:var(--fs-tag);font-family:var(--mono)" data-mc-inout="${escapeHtml(a.name)}">
                 ${formatAgentInOutText(a)}
               </div>
             </div>
@@ -265,7 +265,7 @@ export function updateMissionBoardIfOpen() {
   const projTotal = Math.max(state.sessionsSummary.projectTotalTokens, lane?.sessionTotalTokens || 0);
   const summaryEl = document.getElementById("mc-header-summary");
   if (summaryEl) {
-    summaryEl.innerHTML = `Modo ativo: <strong>${escapeHtml(runModeLabel(state.runMode))}</strong> · Sessão: <strong>${exactTokens(lane?.sessionTotalTokens)} tok</strong> · Projeto: <strong>${exactTokens(projTotal)} tok</strong>`;
+    summaryEl.innerHTML = `Modo: <strong>${escapeHtml(runModeLabel(state.runMode))}</strong> · Sessão: <strong>${exactTokens(lane?.sessionTotalTokens)} tokens</strong> · Projeto: <strong>${exactTokens(projTotal)} tokens</strong>`;
   }
   const laneRunning = Boolean(lane?.running);
   for (const a of agents) {
@@ -284,7 +284,7 @@ export function updateMissionBoardIfOpen() {
     const act = root.querySelector<HTMLElement>(`[data-mc-activity="${esc}"]`);
     if (act) act.textContent = a.tool ? `Ativo: ${a.tool}` : `${a.calls} chamada(s)`;
     const tok = root.querySelector<HTMLElement>(`[data-mc-tok="${esc}"]`);
-    if (tok) tok.textContent = `${exactTokens(a.tokens)} tok (${pct}%)`;
+    if (tok) tok.textContent = `${exactTokens(a.tokens)} tokens (${pct}%)`;
     const fill = root.querySelector<HTMLElement>(`[data-mc-fill="${esc}"]`);
     if (fill) fill.style.width = `${pct}%`;
     const inout = root.querySelector<HTMLElement>(`[data-mc-inout="${esc}"]`);
@@ -430,11 +430,9 @@ export function renderTeamConfigPageHtml(): string {
 
             <label>Permissão / Autonomia</label>
             <select id="tc-permission">
-              <option value="governed" ${draft.permissionMode === "governed" ? "selected" : ""}>Governado (Worktree + PR + Pede permissão p/ main)</option>
-              <option value="auto_edit" ${draft.permissionMode === "auto_edit" ? "selected" : ""}>Auto-Edição (Edições e comandos locais livres)</option>
-              <option value="full_access" ${draft.permissionMode === "full_access" ? "selected" : ""}>Full Acesso & Permissão Total</option>
+              ${permissionOptionsHtml(draft.permissionMode)}
             </select>
-            ${state.cursorCLI?.sandboxWarning ? `<div class="dim" style="font-size:11.5px;line-height:1.4;margin-top:4px">${escapeHtml(state.cursorCLI.sandboxWarning)}</div>` : ""}
+            ${state.cursorCLI?.sandboxWarning ? `<div class="dim" style="font-size:var(--fs-meta);line-height:1.4;margin-top:4px">${escapeHtml(state.cursorCLI.sandboxWarning)}</div>` : ""}
 
             <label>Máx. Devs dinâmicos</label>
             <input id="tc-max-devs" type="number" min="1" max="5" value="${draft.maxDynamicDevs}" />
@@ -559,7 +557,7 @@ export function renderTeamConfigPageHtml(): string {
                 <input id="tc-shell-unsandboxed" type="checkbox" ${draft.shellUnsandboxed ? "checked" : ""} />
                 <div>
                   <div class="tc-toggle-title">Shell do squad sem sandbox</div>
-                  <div class="dim">Desligado por padrão: run_shell roda na sandbox. Ligado, o comando roda na sessão do host, SEM sandbox, só em Full Acesso ou com confirmação. O ambiente continua sem segredos do cofre.</div>
+                  <div class="dim">Desligado por padrão: run_shell roda na sandbox. Ligado, o comando roda na sessão do host, SEM sandbox, só em Acesso total ou com confirmação. O ambiente continua sem segredos do cofre.</div>
                 </div>
               </label>
               <label class="tc-toggle-row">

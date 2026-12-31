@@ -213,7 +213,7 @@ func TestExperimentalUnisolatedFullAccessSkipsConfirm(t *testing.T) {
 		Surface:                surface,
 		PermissionMode:         func(string) string { return "full_access" },
 		ApproveDetailed: func(context.Context, ApprovalRequest) bool {
-			t.Fatal("Full Acesso não pede cartão")
+			t.Fatal("Acesso total não pede cartão")
 			return false
 		},
 	})

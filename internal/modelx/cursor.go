@@ -42,7 +42,7 @@ func agentDirFrom(ctx context.Context) string {
 // CursorWindowsSandboxWarning is shown in the IDE when the Cursor CLI has no
 // sandbox on this OS. --trust is always passed: the current CLI refuses to start
 // without it. --force stays off unless the mode is full_access.
-const CursorWindowsSandboxWarning = "No Windows o Cursor CLI não tem sandbox. --trust vai em todo modo para o CLI aceitar a pasta. --force só entra em Full Acesso. Em Governado e Auto-Edição o CLI recusa edições que pediriam aprovação."
+const CursorWindowsSandboxWarning = "No Windows o Cursor CLI não tem sandbox. --trust vai em todo modo para o CLI aceitar a pasta. --force só entra em Acesso total. Em Governado e Auto-Edição o CLI recusa edições que pediriam aprovação."
 
 func cursorSandboxMode(goos string) string {
 	if goos == "windows" {

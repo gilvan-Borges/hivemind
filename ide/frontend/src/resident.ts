@@ -261,7 +261,7 @@ export function updateResidentStatusChip(): void {
   const label = st?.enabled === false
     ? "desligado"
     : (residentState.running ? "pensando" : (st?.state || "ocioso"));
-  chip.textContent = `hive: ${label}`;
+  chip.textContent = `agent hive: ${label}`;
   if (label === "desligado") {
     chip.style.color = "var(--text-dim)";
   } else if (label === "pensando") {
@@ -902,7 +902,7 @@ function renderResidentChatHtml(enabled = true): string {
                 <div style="display:flex;gap:8px;margin-top:10px;align-items:center">
                   <button type="button" class="mini primary" data-res-appr-ok="${escapeHtml(m.approvalId || "")}">Aprovar ação</button>
                   <button type="button" class="mini danger" data-res-appr-no="${escapeHtml(m.approvalId || "")}">Negar</button>
-                  <span class="dim" style="font-size:11px">Sem resposta até o timeout = negação automática (falha fechada)</span>
+                  <span class="dim" style="font-size:var(--fs-note)">Sem resposta até o timeout = negação automática (falha fechada)</span>
                 </div>
               `;
           return `
@@ -995,7 +995,7 @@ function renderResidentSecurityHtml(): string {
             <input type="checkbox" id="res-experimental-unisolated" ${st?.experimentalUnisolated ? "checked" : ""}/>
             experimental_unisolated — usar browser e desktop SEM isolamento
           </label>
-          ${st?.experimentalUnisolated ? `<div class="resident-badge risk-destructive" style="margin-top:8px">${escapeHtml(st.experimentalWarning || "SEM isolamento: a sessão real recebe a ação. O cofre não é consultado. Fora de Full Acesso, cada ação pede confirmação.")}</div>` : `<div class="dim">Desligado por padrão. Ligado, cada ação é auditada, avisa que roda SEM isolamento e pede confirmação fora de Full Acesso. O cofre não entra nesse caminho.</div>`}
+          ${st?.experimentalUnisolated ? `<div class="resident-badge risk-destructive" style="margin-top:8px">${escapeHtml(st.experimentalWarning || "SEM isolamento: a sessão real recebe a ação. O cofre não é consultado. Fora de Acesso total, cada ação pede confirmação.")}</div>` : `<div class="dim">Desligado por padrão. Ligado, cada ação é auditada, avisa que roda SEM isolamento e pede confirmação fora de Acesso total. O cofre não entra nesse caminho.</div>`}
         </div>
 
         <div class="resident-row-card">
@@ -1172,7 +1172,7 @@ function renderResidentAuditHtml(): string {
                 ${e.sandbox ? `<span class="tok-pill">sandbox: ${escapeHtml(e.sandbox)}</span>` : ""}
                 <span class="tc-jira-pill ${e.decision === "allow" ? "ok" : "off"}">${escapeHtml(e.decision)}${e.outcome ? ` · ${escapeHtml(e.outcome)}` : ""}</span>
                 <span class="spacer"></span>
-                <span class="dim" style="font-family:var(--mono);font-size:10.5px">${escapeHtml(e.ts)}</span>
+                <span class="dim" style="font-family:var(--mono);font-size:var(--fs-tag)">${escapeHtml(e.ts)}</span>
               </div>
               ${e.targetClass ? `<div class="dim">Classe: <code>${escapeHtml(e.targetClass)}</code>${e.targetHash ? ` · ${escapeHtml(e.targetHash)}` : ""}</div>` : ""}
               ${e.reason ? `<div class="dim">${escapeHtml(e.reason)}</div>` : ""}
@@ -1234,7 +1234,7 @@ export function bindResidentViewEvents(): void {
       residentState.status = st;
       updateResidentStatusChip();
       if (on) {
-        toast("Browser e desktop do residente ligados SEM isolamento. Cada ação é auditada e, fora de Full Acesso, pede confirmação.", "success");
+        toast("Browser e desktop do residente ligados SEM isolamento. Cada ação é auditada e, fora de Acesso total, pede confirmação.", "success");
       } else {
         toast("Browser e desktop do residente voltaram a recusar.", "success");
       }

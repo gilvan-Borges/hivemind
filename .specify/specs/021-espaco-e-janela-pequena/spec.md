@@ -21,7 +21,7 @@ Medições na IDE real, com um arquivo aberto:
 ## Regras
 - O editor fica com pelo menos metade do espaço (mínimo confortável de 560 px); os lados cedem na proporção da folga de cada um.
 - Quem arrasta uma divisória decide: a proporção escolhida vale, e o editor só não passa de 320 px para baixo.
-- Abaixo de 1060 px, a barra lateral abre por cima do editor. Fecha ao abrir um arquivo, com Esc, ao clicar fora ou no mesmo botão. Ao alargar a janela, volta a ficar como estava.
+- Abaixo de 1168 px (era 1060; ver spec 022), a barra lateral abre por cima do editor. Fecha ao abrir um arquivo, com Esc, ao clicar em qualquer lugar fora dela ou no mesmo botão. Ao alargar a janela, volta a ficar como estava.
 - A barra do editor ocupa uma linha. Sem espaço, os botões secundários mostram só o ícone, com nome acessível e dica.
 
 ## Estados exigidos (D5)
