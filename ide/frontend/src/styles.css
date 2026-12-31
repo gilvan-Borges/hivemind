@@ -925,6 +925,30 @@ button.icon-btn:hover:not(:disabled) {
   white-space: nowrap;
   flex-shrink: 0;
 }
+/* Uma linha só: sem espaço, os botões secundários ficam só com o ícone. */
+.editor-breadcrumb.is-one-line {
+  flex-wrap: nowrap;
+  container-type: inline-size;
+}
+.editor-breadcrumb .eb-key {
+  white-space: pre;
+}
+@container (max-width: 860px) {
+  .editor-breadcrumb .eb-label.is-minor,
+  .editor-breadcrumb .eb-key {
+    display: none;
+  }
+}
+@container (max-width: 460px) {
+  .editor-breadcrumb.is-one-line > span.dim {
+    display: none;
+  }
+}
+@container (max-width: 340px) {
+  .editor-breadcrumb .eb-label {
+    display: none;
+  }
+}
 
 } /* fim @layer layout */
 
@@ -3457,6 +3481,11 @@ button.lane-pill { text-align: left; }
   align-items: center;
   gap: 8px;
   margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+.tc-header > *,
+.tc-grid > * {
+  min-width: 0;
 }
 .tc-title-row h2 {
   margin: 0;
@@ -3480,7 +3509,7 @@ button.lane-pill { text-align: left; }
 }
 .tc-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr));
   gap: 14px;
 }
 .tc-card {
@@ -4053,6 +4082,15 @@ button.lane-pill { text-align: left; }
 .scm-commit-box.is-compact {
   padding: 4px 10px 6px;
 }
+/* Lateral estreita: o assunto do commit e os botões do grafo continuam visíveis. */
+@container (max-width: 300px) {
+  #btn-graph-scope > span:not(.ms) {
+    display: none;
+  }
+  .scm-graph-refs .scm-ref-pill {
+    max-width: 56px;
+  }
+}
 .scm-graph-repo-pill {
   font-size: 10.5px;
   font-weight: 600;
@@ -4140,6 +4178,11 @@ button.lane-pill { text-align: left; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.scm-ref-pill > span:not(.ms) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .scm-ref-pill.head {
   background: rgba(76, 141, 255, 0.24);
@@ -4687,6 +4730,7 @@ button.lane-pill { text-align: left; }
   display: flex;
   flex-direction: column;
   gap: 20px;
+  container-type: inline-size;
 }
 .aiu-page-header {
   padding-bottom: 14px;
@@ -4752,6 +4796,7 @@ button.lane-pill { text-align: left; }
   color: var(--text-primary);
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .aiu-kpi-card.is-ok .aiu-kpi-val { color: var(--color-success); }
 .aiu-kpi-card.is-warn .aiu-kpi-val { color: var(--color-warning); }
@@ -4759,9 +4804,7 @@ button.lane-pill { text-align: left; }
 .aiu-kpi-sub {
   font-size: var(--font-meta);
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
 }
 .aiu-section-block {
   display: flex;
@@ -5122,7 +5165,7 @@ button.lane-pill { text-align: left; }
   font-family: var(--mono);
   color: var(--text-body);
 }
-@media (max-width: 960px) {
+@container (max-width: 760px) {
   .aiu-kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -5135,10 +5178,7 @@ button.lane-pill { text-align: left; }
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-@media (max-width: 640px) {
-  .ai-usage-page {
-    padding: 16px;
-  }
+@container (max-width: 300px) {
   .aiu-kpi-strip {
     grid-template-columns: 1fr;
   }
@@ -5417,7 +5457,7 @@ button.lane-pill { text-align: left; }
 }
 .inline-edit-input {
   flex: 1;
-  min-width: 180px;
+  min-width: 140px;
   background: #0b0d12;
   border-color: rgba(76, 141, 255, 0.28);
   font-size: 12.5px;
@@ -7449,6 +7489,11 @@ button.status-chip:hover,
 .workbench .center-area,
 .workbench .right-ai-pane {
   transition: flex-basis 220ms ease, flex-grow 220ms ease, width 220ms ease, min-width 220ms ease, max-width 220ms ease, opacity 180ms ease;
+}
+/* Ao arrastar, o painel acompanha o ponteiro sem atraso. */
+.workbench:has(.resizer-v.dragging) .center-area,
+.workbench:has(.resizer-v.dragging) .right-ai-pane {
+  transition: none;
 }
 .workbench.chat-expanded:not(:has(.center-area.has-stage)) .center-area {
   flex: 0 0 0px;
@@ -9805,6 +9850,14 @@ button.brand-logo {
   padding: 0;
   background: transparent;
   border: none;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.team-strip-label,
+.team-strip-tok,
+.team-strip-action {
+  flex-shrink: 0;
 }
 .team-strip .pipe-step {
   color: var(--text-secondary);
@@ -9992,6 +10045,30 @@ button.brand-logo {
 .workbench.chat-expanded:has(.left-dock.is-rail-only):not(:has(.center-area.has-stage)) .center-area,
 .workbench.chat-expanded:has(.left-dock.is-rail-only):not(:has(.center-area.has-stage)) #resizer-right {
   display: none !important;
+}
+
+/* Janela estreita: a lateral abre por cima do editor. */
+.workbench.is-drawer-open {
+  position: relative;
+}
+.workbench.is-drawer-open .left-dock.is-rail-only .left-sidebar {
+  display: flex !important;
+  position: absolute;
+  grid-row: 2 / 3;
+  grid-column: 1 / -1;
+  inset: 0 auto 0 0;
+  width: min(320px, 100%);
+  z-index: 40;
+  background: var(--surface-panel);
+  border: 1px solid var(--border-divider);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-soft);
+}
+
+@media (max-width: 1059px) {
+  .left-dock.is-rail-only .side-tab > span:not(.ms):not(.act-badge) {
+    display: inline;
+  }
 }
 
 .sidebar-header {
@@ -10513,15 +10590,17 @@ button.primary {
   .ide-settings-body {
     grid-template-columns: 1fr;
   }
+  .ide-settings-nav {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .ide-settings-nav-btn {
+    width: auto;
+  }
   .title-center-cmd {
     min-width: 120px;
     max-width: 180px;
-  }
-  .workbench:not(.chat-expanded) .left-dock {
-    max-width: 280px;
-  }
-  .workbench:not(.chat-expanded) .right-ai-pane {
-    max-width: 390px;
   }
 }
 @media (max-height: 780px) {
@@ -10542,6 +10621,19 @@ button.primary {
     padding: 8px 10px;
   }
 }
+/* Janela baixa: a ação da conversa vazia vale mais que o logo. */
+@media (max-height: 620px) {
+  .chat-empty-icon,
+  .chat-connect-ai .chat-empty-sub {
+    display: none;
+  }
+  .chat-empty-state {
+    padding: 0 var(--space-4);
+  }
+  .chat-connect-ai {
+    padding: 10px;
+  }
+}
 @media (max-width: 1024px) {
   .titlebar {
     height: 48px;
@@ -10555,36 +10647,17 @@ button.primary {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .team-strip {
-    flex-wrap: wrap;
-    row-gap: 6px;
-    padding-bottom: var(--space-2);
-  }
-  .team-strip .pipeline-bar {
-    order: 3;
-    flex-basis: 100%;
-  }
   .center-stage > .git-subtabs-scroll {
     padding: 8px var(--space-3);
   }
   .center-stage > #git-tab-content {
     padding: var(--space-3);
   }
-  .workbench:not(.chat-expanded) .left-dock {
-    max-width: 240px;
-  }
-  .workbench:not(.chat-expanded) .right-ai-pane {
-    max-width: 300px;
-    min-width: 0;
-  }
   .status-bar #status-stack {
     max-width: 160px;
   }
 }
 @media (max-width: 900px) {
-  .workbench:has(.left-dock.is-rail-only) {
-    grid-template-columns: minmax(0, 1fr) 6px clamp(210px, 34vw, 280px);
-  }
   .workbench:has(.center-area.has-stage) {
     grid-template-columns: minmax(0, 1fr) 6px var(--stage-right-w, minmax(0, 1fr));
   }
@@ -10601,14 +10674,8 @@ button.primary {
   .status-bar #status-stack {
     display: none;
   }
-  .workbench:not(.chat-expanded) .left-dock {
-    max-width: 200px;
-  }
   .side-tab {
     padding: 0 8px;
-  }
-  .workbench:not(.chat-expanded) .right-ai-pane {
-    max-width: min(260px, 42vw);
   }
   .composer-footer {
     flex-wrap: wrap;

@@ -61,11 +61,11 @@ const hivemindTheme = EditorView.theme(
       backgroundColor: "#09090B",
       color: "#5A5954",
       borderRight: "1px solid rgba(255, 255, 255, 0.05)",
-      paddingLeft: "6px",
-      paddingRight: "8px",
+      paddingLeft: "2px",
+      paddingRight: "2px",
     },
     ".cm-lineNumbers .cm-gutterElement": {
-      minWidth: "34px",
+      minWidth: "28px",
       fontSize: "11.5px",
     },
     ".cm-activeLine": {

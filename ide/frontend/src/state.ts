@@ -101,6 +101,8 @@ export const state = {
   chatExpandedPref: false,
   leftWidth: 320,
   rightWidth: 435,
+  /** Fatia do editor escolhida ao arrastar uma divisória; 0 = automática. */
+  centerShare: 0,
   expandedDirs: new Set<string>(),
   dirCache: new Map<string, FileNode[]>(),
   explorerFilter: "",

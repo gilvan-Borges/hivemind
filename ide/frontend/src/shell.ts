@@ -20,6 +20,7 @@ import { openMissionControlTab, openTeamConfigTab, openTeamMemoryFile } from "./
 import { countProblems, refreshLSPStatus } from "./lsp";
 import { disposeLanePTY, disposeWorkspaceTerminal, openProblemsPanel, renderTerminalDrawer, runTerminalCommand, toggleTerminal } from "./terminal";
 import { forgetProjectTabStates } from "./cm-editor";
+import { type PaneInput, dragPane, fitPanes, isNarrowWindow } from "./pane-layout";
 
 export function switchProjectTab(projectId: string) {
   if (projectId === state.activeProjectId) return;
@@ -598,13 +599,7 @@ export function bindStaticShellEvents() {
     });
   });
 
-  setupResizer("resizer-left", (dx) => {
-    state.leftWidth = Math.max(240, Math.min(560, state.leftWidth + dx));
-    const el = document.getElementById("left-dock");
-    if (el) el.style.width = `${state.leftWidth}px`;
-    const wb = document.querySelector<HTMLElement>(".workbench");
-    wb?.style.setProperty("--left-pane-w", `${state.leftWidth}px`);
-  });
+  setupResizer("resizer-left", (dx) => resizePane("left", dx));
   setupResizer("resizer-right", (dx) => {
     const wb = document.querySelector<HTMLElement>(".workbench");
     if (isCenterGitStageActive()) {
@@ -615,11 +610,9 @@ export function bindStaticShellEvents() {
       wb?.style.setProperty("--stage-right-w", `${nextW}px`);
       return;
     }
-    state.rightWidth = Math.max(260, Math.min(680, state.rightWidth - dx));
-    const el = document.getElementById("right-pane");
-    if (el) el.style.width = `${state.rightWidth}px`;
-    wb?.style.setProperty("--right-pane-w", `${state.rightWidth}px`);
+    resizePane("right", -dx);
   });
+  setupNarrowWindow();
 
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === ",") {
@@ -903,6 +896,90 @@ export function setupResizer(id: string, onMove: (dx: number) => void) {
   });
 }
 
+function paneInput(): PaneInput {
+  return {
+    windowWidth: window.innerWidth,
+    left: state.leftWidth,
+    right: state.rightWidth,
+    showLeft: state.showLeftSidebar,
+    showRight: state.showRightAI,
+    centerShare: state.centerShare,
+  };
+}
+
+function syncPaneWidths() {
+  const { left, right } = fitPanes(paneInput());
+  const wb = document.querySelector<HTMLElement>(".workbench");
+  const dock = document.getElementById("left-dock");
+  const pane = document.getElementById("right-pane");
+  if (left > 0) {
+    wb?.style.setProperty("--left-pane-w", `${left}px`);
+    if (dock) dock.style.width = `${left}px`;
+  }
+  if (right > 0) {
+    wb?.style.setProperty("--right-pane-w", `${right}px`);
+    if (pane) pane.style.width = chatLayoutExpanded() ? "" : `${right}px`;
+  }
+}
+
+function resizePane(side: "left" | "right", delta: number) {
+  const next = dragPane(paneInput(), side, delta);
+  state.leftWidth = next.left;
+  state.rightWidth = next.right;
+  state.centerShare = next.centerShare;
+  syncPaneWidths();
+}
+
+// Janela estreita: a barra lateral vira uma gaveta sobre o editor. Ela começa
+// fechada e volta sozinha quando a janela alarga, se estava aberta antes.
+let reopenSidebarWhenWide = false;
+
+function isSidebarDrawerOpen(): boolean {
+  return isNarrowWindow(window.innerWidth) && state.showLeftSidebar && !isCenterGitStageActive();
+}
+
+export function closeSidebarDrawer() {
+  if (!isSidebarDrawerOpen()) return;
+  state.showLeftSidebar = false;
+  syncActivityButtons();
+  syncLayoutVisibility();
+}
+
+function setupNarrowWindow() {
+  let narrow = false;
+  const apply = () => {
+    const next = isNarrowWindow(window.innerWidth);
+    if (next !== narrow) {
+      narrow = next;
+      if (narrow) {
+        reopenSidebarWhenWide = isSidebarDrawerOpen();
+        closeSidebarDrawer();
+      } else if (reopenSidebarWhenWide) {
+        reopenSidebarWhenWide = false;
+        if (!state.showLeftSidebar) {
+          state.showLeftSidebar = true;
+          syncActivityButtons();
+          renderLeftSidebar();
+        }
+      }
+      syncLayoutVisibility();
+    }
+    syncPaneWidths();
+  };
+  let frame = 0;
+  window.addEventListener("resize", () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(apply);
+  });
+  for (const id of ["center-area", "right-pane"]) {
+    document.getElementById(id)?.addEventListener("pointerdown", closeSidebarDrawer);
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.defaultPrevented) closeSidebarDrawer();
+  });
+  apply();
+}
+
 export function chatLayoutExpanded(): boolean {
   if (isCenterGitStageActive()) return false;
   return shouldExpandChat(state.chatExpandedPref, state.editorTabs.length);
@@ -912,13 +989,9 @@ export function syncChatExpandLayout() {
   const on = chatLayoutExpanded();
   const wb = document.querySelector<HTMLElement>(".workbench");
   wb?.classList.toggle("chat-expanded", on);
-  wb?.style.setProperty("--right-pane-w", `${state.rightWidth}px`);
-  wb?.style.setProperty("--left-pane-w", `${state.leftWidth}px`);
-  const right = document.getElementById("right-pane");
-  right?.classList.toggle("chat-reading", on);
-  if (right && !right.classList.contains("hidden")) {
-    right.style.width = on ? "" : `${state.rightWidth}px`;
-  }
+  wb?.classList.toggle("is-drawer-open", isSidebarDrawerOpen());
+  document.getElementById("right-pane")?.classList.toggle("chat-reading", on);
+  syncPaneWidths();
   const resR = document.getElementById("resizer-right");
   if (resR) resR.style.display = on || !state.showRightAI ? "none" : "";
   const btn = document.getElementById("btn-expand-chat");
@@ -955,7 +1028,8 @@ export function syncLayoutVisibility() {
   if (!isCenterGitStageActive()) {
     clearCenterStage();
   }
-  dock?.classList.toggle("is-rail-only", !state.showLeftSidebar);
+  // Em janela estreita a lateral nunca divide a linha: vira gaveta.
+  dock?.classList.toggle("is-rail-only", !state.showLeftSidebar || isNarrowWindow(window.innerWidth));
   left?.classList.toggle("hidden", !state.showLeftSidebar);
   if (resL) resL.style.display = state.showLeftSidebar ? "" : "none";
   right?.classList.toggle("hidden", !state.showRightAI);
