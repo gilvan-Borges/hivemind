@@ -14,6 +14,10 @@ import (
 // montar a equipe padrão. A IDE reconhece o começo do texto e oferece "Conectar IA".
 var ErrNoAIConnected = errors.New("nenhuma IA conectada: conecte uma conta ou chave em Configurações da IDE → Provedores & Contas")
 
+// ErrNoDefaultModel é devolvido quando há IA conectada, mas nenhuma tem um modelo
+// que a IDE possa escolher sozinha. A IDE oferece "Escolher outro modelo".
+var ErrNoDefaultModel = errors.New("nenhum modelo adequado para a equipe padrão nas contas conectadas: escolha um modelo em Configurar")
+
 // defaultTeamModels lista, em ordem de preferência, o modelo da equipe padrão de
 // cada provedor. São modelos fixos de propósito: os modos automáticos do Jev
 // podem trocar de provedor, e uma equipe criada sem o usuário escolher só deve
@@ -30,7 +34,8 @@ var defaultTeamModels = []struct{ provider, model string }{
 }
 
 // accountModel troca o modelo da tabela nos provedores em que ele depende da
-// conta: assinatura Go ou só Zen no OpenCode, endereço próprio na OpenAI.
+// conta: assinatura Go ou só Zen no OpenCode, endereço próprio na OpenAI. A
+// função devolve "" quando a conta não tem modelo adequado.
 var accountModel = map[string]func(context.Context) string{
 	"opencode": modelx.OpenCodeDefaultModel,
 	"openai":   modelx.OpenAIDefaultModel,
@@ -56,16 +61,21 @@ var agyReady = func(workspace string) bool {
 
 func defaultTeamModel(workspace string) (string, error) {
 	connected := connectedProviders(workspace)
+	notFound := ErrNoAIConnected
 	for _, c := range defaultTeamModels {
 		if !connected[c.provider] || (c.provider == "agy" && !agyReady(workspace)) {
 			continue
 		}
 		if pick := accountModel[c.provider]; pick != nil {
-			return pick(modelx.WithWorkspace(context.Background(), workspace)), nil
+			if model := pick(modelx.WithWorkspace(context.Background(), workspace)); model != "" {
+				return model, nil
+			}
+			notFound = ErrNoDefaultModel
+			continue
 		}
 		return c.model, nil
 	}
-	return "", ErrNoAIConnected
+	return "", notFound
 }
 
 // EnsureTeam devolve a equipe do projeto e cria a padrão (Chefe + Dev + QA,

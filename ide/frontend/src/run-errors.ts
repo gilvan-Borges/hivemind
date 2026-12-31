@@ -24,6 +24,13 @@ export function describeRunError(raw: string): RunErrorView | null {
       actions: ["connect-ai"],
     };
   }
+  if (/nenhum modelo adequado para a equipe padrão/i.test(text)) {
+    return {
+      title: "Escolha o modelo da equipe",
+      hint: "A IDE não encontrou um modelo para usar sozinha nas contas conectadas. Escolha um para a equipe.",
+      actions: ["configure-team", "connect-ai"],
+    };
+  }
   if (/provedor "[^"]*" está desativado/i.test(text)) {
     return {
       title: "A IA desta equipe está desativada",

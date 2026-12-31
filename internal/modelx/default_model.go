@@ -24,24 +24,40 @@ var openCodeZenDefaults = []string{"glm-5.3", "glm-5.2", "claude-sonnet-5", "cla
 // OpenCodeDefaultModel escolhe o modelo inicial do OpenCode. A mesma chave vale
 // para o Go (assinatura) e o Zen (pré-pago), e o catálogo do Go aparece mesmo
 // para quem não assina; por isso faz um pedido mínimo ao Go e, se for recusado,
-// usa o Zen.
+// usa o Zen. Devolve "" quando o catálogo do Zen não tem modelo pago de conversa.
 func OpenCodeDefaultModel(ctx context.Context) string {
 	apiKey, zenBase, err := openCodeCredentials(ctx)
 	if err != nil || apiKey == "" || !openCodeGoRefused(ctx, resolveGoCatalogURL(zenBase), apiKey) {
 		return "opencode-go:" + openCodeGoDefault
 	}
-	if models, err := fetchOpenCodeCatalog(ctx, "zen", zenBase, apiKey); err == nil {
-		listed := make(map[string]bool, len(models))
+	models, err := fetchOpenCodeCatalog(ctx, "zen", zenBase, apiKey)
+	if err != nil {
+		return "opencode:" + openCodeZenDefaults[0]
+	}
+	if id := pickZenModel(models); id != "" {
+		return "opencode:" + id
+	}
+	return ""
+}
+
+// pickZenModel só devolve modelos que estão no catálogo: os preferidos, depois
+// outra versão das mesmas famílias, depois qualquer modelo pago de conversa.
+func pickZenModel(models []AgyModel) string {
+	for _, want := range openCodeZenDefaults {
 		for _, m := range models {
-			listed[strings.ToLower(m.Slug)] = true
-		}
-		for _, id := range openCodeZenDefaults {
-			if listed[id] {
-				return "opencode:" + id
+			if strings.EqualFold(m.Slug, want) {
+				return m.Slug
 			}
 		}
 	}
-	return "opencode:" + openCodeZenDefaults[0]
+	for _, family := range []string{"glm-", "claude-sonnet-", ""} {
+		for _, m := range models {
+			if strings.HasPrefix(strings.ToLower(m.Slug), family) && isChatModelID(m.Slug) && !isOpenCodeFreeModel(m.Slug) {
+				return m.Slug
+			}
+		}
+	}
+	return ""
 }
 
 // openCodeGoRefused só devolve true quando o servidor nega o acesso. Falha de
@@ -74,7 +90,8 @@ func openCodeGoRefused(ctx context.Context, goBase, apiKey string) bool {
 
 // OpenAIDefaultModel escolhe o modelo inicial da OpenAI. Um OPENAI_BASE_URL
 // próprio (Grok, servidor local…) pode não ter o gpt-5, então consulta a lista
-// de modelos dele. Sem resposta, mantém o gpt-5.
+// de modelos dele. Sem resposta, mantém o gpt-5; devolve "" quando a lista não
+// tem nenhum modelo de conversa.
 func OpenAIDefaultModel(ctx context.Context) string {
 	base := strings.TrimRight(strings.TrimSpace(resolveEnvForContext(ctx, "openai", "OPENAI_BASE_URL")), "/")
 	if u, err := url.Parse(base); base == "" || err != nil || strings.EqualFold(u.Hostname(), "api.openai.com") {
@@ -92,6 +109,9 @@ func OpenAIDefaultModel(ctx context.Context) string {
 		if isChatModelID(id) {
 			return "openai:" + id
 		}
+	}
+	if len(ids) > 0 {
+		return ""
 	}
 	return openAIDefaultModel
 }

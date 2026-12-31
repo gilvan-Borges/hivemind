@@ -36,6 +36,9 @@ func TestOpenCodeDefaultModelFollowsSubscription(t *testing.T) {
 		{"sem assinatura 403", 403, notSubscribed, `"big-pickle","glm-5.3"`, "opencode:glm-5.3"},
 		{"sem assinatura 400", 400, notSubscribed, `"big-pickle","glm-5.2"`, "opencode:glm-5.2"},
 		{"chave não aceita no Go", 401, `{}`, `"claude-sonnet-5"`, "opencode:claude-sonnet-5"},
+		{"preferidos retirados", 403, notSubscribed, `"claude-opus-9","glm-9","glm-9-free"`, "opencode:glm-9"},
+		{"outra família paga", 403, notSubscribed, `"acme-embedding","big-pickle","kimi-k9"`, "opencode:kimi-k9"},
+		{"só gratuitos", 403, notSubscribed, `"big-pickle","glm-9-free"`, ""},
 		{"limite de uso", 429, `{"error":"rate limit"}`, `"glm-5.3"`, "opencode-go:glm-5.3"},
 		{"servidor fora do ar", 503, ``, `"glm-5.3"`, "opencode-go:glm-5.3"},
 	} {
@@ -79,6 +82,7 @@ func TestOpenAIDefaultModelFollowsEndpoint(t *testing.T) {
 		{"tem gpt-5", `{"data":[{"id":"grok-4"},{"id":"gpt-5"}]}`, "gpt-5"},
 		{"só Grok", `{"data":[{"id":"grok-imagine-image"},{"id":"grok-4"}]}`, "grok-4"},
 		{"servidor local", `{"data":[{"id":"nomic-embed-text"},{"id":"llama3.1:8b"}]}`, "openai:llama3.1:8b"},
+		{"sem modelo de conversa", `{"data":[{"id":"nomic-embed-text"}]}`, ""},
 		{"lista vazia", `{"data":[]}`, "gpt-5"},
 		{"resposta inválida", `oi`, "gpt-5"},
 	} {

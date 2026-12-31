@@ -815,7 +815,7 @@ func (m *SessionManager) RunTurnWithOptions(
 	images []ImageInput,
 ) (orchestrator.Result, error) {
 	cfg, err := EnsureTeam(workspaceDir)
-	if errors.Is(err, ErrNoAIConnected) {
+	if errors.Is(err, ErrNoAIConnected) || errors.Is(err, ErrNoDefaultModel) {
 		return orchestrator.Result{}, err
 	}
 	if err != nil {

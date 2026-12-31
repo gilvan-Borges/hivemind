@@ -170,3 +170,25 @@ func TestDefaultTeamAsksAccountForModel(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultTeamWithoutSuitableModel(t *testing.T) {
+	prev := accountModel
+	t.Cleanup(func() { accountModel = prev })
+	none := func(context.Context) string { return "" }
+	accountModel = map[string]func(context.Context) string{"opencode": none, "openai": none}
+
+	withConnectedProviders(t, "openai", "openrouter")
+	if got, err := defaultTeamModel(t.TempDir()); err != nil || got != "google/gemini-3.8-flash" {
+		t.Fatalf("deveria usar a próxima IA conectada: %q, %v", got, err)
+	}
+
+	withConnectedProviders(t, "opencode")
+	dir := t.TempDir()
+	_, err := NewSessionManager(nil).RunTurnWithOptions(context.Background(), "", dir, "", "oi", "", "", "auto", nil)
+	if err != ErrNoDefaultModel {
+		t.Fatalf("erro = %v, esperado ErrNoDefaultModel sem prefixo", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".hivemind")); !os.IsNotExist(err) {
+		t.Fatalf("não deveria criar arquivos no projeto (stat: %v)", err)
+	}
+}
