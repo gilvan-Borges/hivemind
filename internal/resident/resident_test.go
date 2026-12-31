@@ -238,15 +238,22 @@ func TestPerformanceBudgets(t *testing.T) {
 		Origin:    OriginLocal,
 		Audit:     &recordingAudit{},
 	})
-	denyStart := time.Now()
-	_, err := broker.Execute(context.Background(), "run_shell", map[string]any{"command": "echo hi"})
-	denyElapsed := time.Since(denyStart)
-	if err == nil {
-		t.Fatal("run_shell deveria ser negado")
+	// Melhor de N, como acima: uma pausa isolada da máquina não é custo da negação.
+	var minDeny time.Duration
+	for i := 0; i < runs; i++ {
+		start := time.Now()
+		_, err := broker.Execute(context.Background(), "run_shell", map[string]any{"command": "echo hi"})
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatal("run_shell deveria ser negado")
+		}
+		if i == 0 || elapsed < minDeny {
+			minDeny = elapsed
+		}
 	}
-	t.Logf("perf: tool denial = %v", denyElapsed)
-	if denyElapsed > 5*time.Millisecond {
-		t.Errorf("negação de ferramenta levou %v, acima do teto de 5ms da spec §13", denyElapsed)
+	t.Logf("perf: tool denial (best of %d) = %v", runs, minDeny)
+	if minDeny > 5*time.Millisecond {
+		t.Errorf("negação de ferramenta levou %v, acima do teto de 5ms da spec §13", minDeny)
 	}
 }
 
