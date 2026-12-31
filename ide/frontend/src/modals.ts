@@ -1920,7 +1920,7 @@ function renderModalLayerInner() {
                     ${projects.map((p) => `<option value="${escapeHtml(p.key)}" ${p.key.toUpperCase() === formDefProj ? "selected" : ""}>${escapeHtml(p.key)} — ${escapeHtml(p.name)}</option>`).join("")}
                     ${formDefProj && !hasMatchProj ? `<option value="${escapeHtml(formDefProj)}" selected>${escapeHtml(formDefProj)} (atual)</option>` : ""}
                   </select>`
-                : `<input id="jira-project" value="${escapeHtml(formDefProj)}" placeholder="Opcional — ex.: IPG" />`
+                : `<input id="jira-project" value="${escapeHtml(formDefProj)}" placeholder="Opcional — ex.: PROJ" />`
               }
 
               <label></label>

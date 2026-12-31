@@ -103,7 +103,7 @@ func (a *App) UpdatePermissionMode(workspace, permissionMode string) (team.File,
 	return idecore.UpdateProjectPermissionMode(workspace, permissionMode)
 }
 
-// UpdateProjectJira sets settings.jira_project in .hivemind/team.yaml ("", "NONE", "*", or a Jira project key like "IPG").
+// UpdateProjectJira sets settings.jira_project in .hivemind/team.yaml ("", "NONE", "*", or a Jira project key like "PROJ").
 func (a *App) UpdateProjectJira(workspace, jiraProjectKey string) (team.File, error) {
 	return idecore.UpdateProjectJiraKey(workspace, jiraProjectKey)
 }

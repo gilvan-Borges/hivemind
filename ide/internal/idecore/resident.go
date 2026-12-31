@@ -1000,7 +1000,7 @@ func (m *ResidentManager) squadHandoff(_ context.Context, h resident.SquadHandof
 	if ws == "" {
 		return "", fmt.Errorf("workspace ausente para handoff")
 	}
-	cfg, err := team.Load(ws)
+	cfg, err := EnsureTeam(ws)
 	if err != nil {
 		return "", err
 	}

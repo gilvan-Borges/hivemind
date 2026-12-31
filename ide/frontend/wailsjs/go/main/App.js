@@ -158,6 +158,10 @@ export function DownloadUpdate(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['DownloadUpdate'](arg1, arg2, arg3, arg4, arg5);
 }
 
+export function EnsureTeam(arg1) {
+  return window['go']['main']['App']['EnsureTeam'](arg1);
+}
+
 export function EnsureTeamMemory(arg1) {
   return window['go']['main']['App']['EnsureTeamMemory'](arg1);
 }

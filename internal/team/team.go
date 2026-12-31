@@ -752,6 +752,8 @@ func inferProvider(model string) string {
 	switch {
 	case m == "jev" || strings.HasPrefix(m, "jev:") || strings.HasPrefix(m, "jev/"):
 		return "jev"
+	case strings.HasPrefix(m, "vertex:") || strings.HasPrefix(m, "vertex/"):
+		return "vertex"
 	case strings.HasPrefix(m, "openrouter:") || strings.HasPrefix(m, "openrouter/"):
 		return "openrouter"
 	case m == "cursor" || strings.HasPrefix(m, "cursor:") || strings.HasPrefix(m, "cursor/"):

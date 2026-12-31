@@ -4,7 +4,7 @@
 
 1. Auditar colisões em `icons.ts` (mesmo `ms("...")` em papéis distintos).
 2. Remapear para glifos Material Symbols válidos e semanticamente distintos.
-3. Na activity bar, preferir outline (`fill=false`) para aproximar o traço do Lucide do IPG sem trocar de família.
+3. Na activity bar, preferir outline (`fill=false`) para aproximar o traço do Lucide sem trocar de família.
 4. Validar tokens + build; não commit/push/PR nesta sessão Cursor.
 
 ## Mapa de remapeamento

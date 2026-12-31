@@ -50,7 +50,7 @@ type JiraProfileSummary struct {
 }
 
 // NormalizeBaseURL turns user-pasted Jira links (e.g. "empresa.atlassian.net" or
-// "https://empresa.atlassian.net/jira/software/projects/IPG/boards/1") into a clean
+// "https://empresa.atlassian.net/jira/software/projects/PROJ/boards/1") into a clean
 // origin URL ("https://empresa.atlassian.net").
 func NormalizeBaseURL(raw string) string {
 	s := strings.TrimSpace(raw)

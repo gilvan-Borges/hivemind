@@ -1067,6 +1067,7 @@ export async function setProjectPermissionMode(mode: PermissionMode) {
     if (backend.UpdatePermissionMode) {
       const cfg = await backend.UpdatePermissionMode(state.project.root, mode);
       state.project.teamConfig = cfg;
+      state.project.hasTeam = true;
     } else if (state.project.teamConfig?.settings) {
       state.project.teamConfig.settings.permission_mode = mode;
     }

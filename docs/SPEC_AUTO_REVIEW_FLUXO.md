@@ -150,7 +150,7 @@ Novo componente `AutoReviewManager` acoplado ao `App` (um loop leve por workspac
 3. **Sem autenticação GitHub ou sem quota LLM:**
    - Se o token GitHub expirar ou atingir 429/quota esgotada, o daemon entra em estado `paused_limit` com aviso claro no card do Fluxo (não fica retentando em loop).
 4. **Múltiplos projetos abertos em abas:**
-   - Cada workspace tem seu próprio estado e toggle independente (ligar no `IPG` não ativa automaticamente no `block-trail`).
+   - Cada workspace tem seu próprio estado e toggle independente (ligar no `org-alpha` não ativa automaticamente no `org-beta`).
 
 ---
 

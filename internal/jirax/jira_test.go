@@ -104,11 +104,11 @@ func TestJiraNativeCredentials(t *testing.T) {
 	t.Setenv("JIRA_API_TOKEN", "")
 	t.Setenv("JIRA_PROJECT", "")
 
-	if err := SaveCredentials("https://acme.atlassian.net/", "dev@acme.com", "secret-tok-1234", "ipg", false); err != nil {
+	if err := SaveCredentials("https://acme.atlassian.net/", "dev@acme.com", "secret-tok-1234", "proj", false); err != nil {
 		t.Fatal(err)
 	}
 	base, email, tok, proj, src := LoadCredentials()
-	if base != "https://acme.atlassian.net" || email != "dev@acme.com" || tok != "secret-tok-1234" || proj != "IPG" || src != "config" {
+	if base != "https://acme.atlassian.net" || email != "dev@acme.com" || tok != "secret-tok-1234" || proj != "PROJ" || src != "config" {
 		t.Fatalf("unexpected creds: %q %q %q %q %q", base, email, tok, proj, src)
 	}
 	// Updating project without re-typing token preserves token

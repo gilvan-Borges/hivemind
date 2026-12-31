@@ -218,7 +218,7 @@ func EnableProjectJira(workspace, defaultProject string) {
 // UpdateProjectJiraKey sets settings.jira_project in .hivemind/team.yaml (creating a starter team file if needed).
 // Passing "NONE" disables Jira for this workspace; passing "*" queries all projects; passing "" resets to auto-match.
 func UpdateProjectJiraKey(workspaceDir, jiraProjectKey string) (team.File, error) {
-	cfg, err := team.Load(workspaceDir)
+	cfg, err := EnsureTeam(workspaceDir)
 	if err != nil {
 		return team.File{}, err
 	}
@@ -239,7 +239,7 @@ func UpdateProjectJiraKey(workspaceDir, jiraProjectKey string) (team.File, error
 
 // UpdateProjectPermissionMode updates settings.permission_mode ("governed", "auto_edit", "full_access") in .hivemind/team.yaml.
 func UpdateProjectPermissionMode(workspace, permissionMode string) (team.File, error) {
-	cfg, err := team.Load(workspace)
+	cfg, err := EnsureTeam(workspace)
 	if err != nil {
 		return team.File{}, err
 	}
@@ -814,9 +814,12 @@ func (m *SessionManager) RunTurnWithOptions(
 	laneID, workspaceDir, teamName, objective, jiraKey, sessionID, runMode string,
 	images []ImageInput,
 ) (orchestrator.Result, error) {
-	cfg, err := team.Load(workspaceDir)
+	cfg, err := EnsureTeam(workspaceDir)
+	if errors.Is(err, ErrNoAIConnected) {
+		return orchestrator.Result{}, err
+	}
 	if err != nil {
-		return orchestrator.Result{}, fmt.Errorf("carregue ou configure uma equipe primeiro (.hivemind/team.yaml): %w", err)
+		return orchestrator.Result{}, fmt.Errorf("não consegui ler a equipe do projeto (.hivemind/team.yaml): %w", err)
 	}
 	selected, err := cfg.ActiveTeam(teamName)
 	if err != nil {

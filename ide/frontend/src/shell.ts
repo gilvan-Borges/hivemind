@@ -1097,13 +1097,9 @@ function withQuotaNote(chip: { text: string; color: string; title: string }): { 
   return { text: `${chip.text} · ${note}`, color, title: `${chip.title} · ${note}` };
 }
 
-export function computeUnifiedProviderChip(): { text: string; color: string; title: string } {
+function connectedProviderNames(): string[] {
   const scan = state.providersScan;
-  const health = state.providerHealth || [];
-  const configuredHealth = health.filter((p) => p.hasCredential);
-  const openCount = configuredHealth.filter((p) => p.state === "open").length;
-  const halfCount = configuredHealth.filter((p) => p.state === "half_open").length;
-
+  const configuredHealth = (state.providerHealth || []).filter((p) => p.hasCredential);
   const connectedNames: string[] = [];
   if (scan && scan.providers?.length > 0) {
     for (const p of scan.providers) {
@@ -1124,7 +1120,27 @@ export function computeUnifiedProviderChip(): { text: string; color: string; tit
       }
     }
   }
+  return connectedNames;
+}
 
+/**
+ * Só afirma que falta uma IA depois da varredura terminar; a varredura pode estar
+ * desatualizada, então uma conta pronta cadastrada depois dela também conta.
+ */
+export function hasNoConnectedAI(): boolean {
+  if (!state.providersScan || state.providersScanning) return false;
+  if (connectedProviderNames().length > 0 || state.agyStatus?.LoggedIn || state.openCodeStatus?.configured) return false;
+  return !(state.profilesOverview?.profiles || []).some((p) => p.ready);
+}
+
+export function computeUnifiedProviderChip(): { text: string; color: string; title: string } {
+  const scan = state.providersScan;
+  const health = state.providerHealth || [];
+  const configuredHealth = health.filter((p) => p.hasCredential);
+  const openCount = configuredHealth.filter((p) => p.state === "open").length;
+  const halfCount = configuredHealth.filter((p) => p.state === "half_open").length;
+
+  const connectedNames = connectedProviderNames();
   const totalAccounts = scan?.totalAccounts || (state.profilesOverview?.profiles?.length || 0);
   const activeCount = connectedNames.length;
 
@@ -1165,6 +1181,8 @@ export function computeUnifiedProviderChip(): { text: string; color: string; tit
 }
 
 export function updateStatusBar() {
+  const connectCard = document.getElementById("chat-connect-ai");
+  if (connectCard) connectCard.hidden = !hasNoConnectedAI();
   const proj = state.project;
   const lane = activeLane();
   const branchEl = document.getElementById("status-branch");
