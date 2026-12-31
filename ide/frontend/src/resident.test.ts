@@ -179,7 +179,7 @@ describe("abas do projeto no Agent Hive", () => {
     const prevLanes = state.lanes;
     const prevActive = state.activeProjectId;
     try {
-      state.project = { ...(prevProject || {}), name: "IPG" } as typeof state.project;
+      state.project = { ...(prevProject || {}), name: "PROJ" } as typeof state.project;
       state.activeProjectId = "p1";
       state.projectTabs = [{ id: "p1", project: state.project! } as (typeof state.projectTabs)[number]];
       state.lanes = [
@@ -192,7 +192,7 @@ describe("abas do projeto no Agent Hive", () => {
       residentState.subTab = "chat";
       residentState.hiveLaneId = "";
       const html = renderResidentViewHtml();
-      expect(html).toContain("IPG");
+      expect(html).toContain("PROJ");
       expect(html).toContain("principal");
       expect(html).toContain("revisão");
       expect(html).toContain("menção");

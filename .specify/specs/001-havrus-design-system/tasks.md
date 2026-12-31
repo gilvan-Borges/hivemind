@@ -1,6 +1,6 @@
 # Tasks 001 — Sistema Visual & Paleta Havrus
 
-- [x] **D001 [D1/D8]** Criar Constituição SDD, templates e matriz de rastreio (`.specify/`) combinando `ipg` e `havrus`.
+- [x] **D001 [D1/D8]** Criar Constituição SDD, templates e matriz de rastreio (`.specify/`) a partir do `havrus`.
 - [x] **D002 [D1/D8]** Documentar tabela de paridade de tokens Havrus para `hivemind` (`styles.css`) e `hivemind-app` (`Theme.kt`) em `docs/design/01-paleta-e-tokens-havrus.md`.
 - [x] **D003 [D1–D7]** Criar skill operacional `.agents/skills/hivemind-design-sdd/SKILL.md`.
 - [x] **D004 [D3]** Implementar conferidor automatizado `ide/frontend/scripts/check-design-tokens.mjs` validando tokens obrigatórios e contraste WCAG >= 4.5:1.

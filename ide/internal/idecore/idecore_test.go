@@ -1180,10 +1180,10 @@ func TestDetectStackMonorepoSubdirs(t *testing.T) {
 }
 
 func TestBuildMyJiraIssuesJQL(t *testing.T) {
-	gotProj := buildMyJiraIssuesJQL("ipg")
-	wantProj := `project = "IPG" AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`
+	gotProj := buildMyJiraIssuesJQL("proj")
+	wantProj := `project = "PROJ" AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`
 	if gotProj != wantProj {
-		t.Fatalf("buildMyJiraIssuesJQL(ipg) = %q, want %q", gotProj, wantProj)
+		t.Fatalf("buildMyJiraIssuesJQL(proj) = %q, want %q", gotProj, wantProj)
 	}
 	gotEmpty := buildMyJiraIssuesJQL("")
 	wantEmpty := `assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`

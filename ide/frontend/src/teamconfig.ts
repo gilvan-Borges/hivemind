@@ -533,7 +533,7 @@ export function renderTeamConfigPageHtml(): string {
                       <button type="button" class="icon-btn" id="tc-jira-refresh" title="Recarregar projetos do Jira">${state.jiraProjectsLoading ? icons.spinner : icons.refresh}</button>
                     `
                     : `
-                      <input id="tc-jira-key" value="${escapeHtml(draft.jiraProject)}" placeholder="Chave do projeto Jira (ex: IPG) — ou conecte para listar" style="flex:1" />
+                      <input id="tc-jira-key" value="${escapeHtml(draft.jiraProject)}" placeholder="Chave do projeto Jira (ex: PROJ) — ou conecte para listar" style="flex:1" />
                       ${state.jiraStatus?.connected ? `<button type="button" class="icon-btn" id="tc-jira-refresh" title="Carregar lista de projetos do Jira">${state.jiraProjectsLoading ? icons.spinner : icons.refresh}</button>` : ""}
                     `
                   }

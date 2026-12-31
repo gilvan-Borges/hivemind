@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -45,6 +46,9 @@ type delegateResult struct {
 	Status string `json:"status"`
 }
 
+// reResolveIssueKey reconhece "resolver PROJ-123" para qualquer chave de issue.
+var reResolveIssueKey = regexp.MustCompile(`\bresolv(?:er|a)\s+(?:a\s+)?[a-z][a-z0-9_]*-\d+\b`)
+
 func isLightOperationalObjective(raw string) bool {
 	text := strings.TrimSpace(raw)
 	if idx := strings.LastIndex(text, "[Objetivo do Usuário]"); idx >= 0 {
@@ -54,8 +58,11 @@ func isLightOperationalObjective(raw string) bool {
 		return false
 	}
 	low := strings.ToLower(text)
+	if reResolveIssueKey.MatchString(low) {
+		return false
+	}
 	for _, heavy := range []string{
-		"resolver issue", "resolva a issue", "resolver task", "resolver tarefa", "resolver ipg",
+		"resolver issue", "resolva a issue", "resolver task", "resolver tarefa",
 		"revisar pr", "reavaliar pr", "revisar automaticamente", "atender feedback",
 		"implement", "refator", "crie o arquivo", "criar arquivo", "edite o código",
 		"editar o código", "corrija o bug", "corrigir o bug", "desenvolv", "escreva o teste",

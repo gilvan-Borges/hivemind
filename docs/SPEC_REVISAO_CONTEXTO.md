@@ -137,7 +137,7 @@ Campos opcionais em `settings` do `.hivemind/team.yaml`:
 
 ### Parte C — Melhorias Colaterais de Monorepo (`ide/internal/idecore`)
 
-1. **`DetectStack` em `stack.go`:** quando a raiz não tiver manifestos ou tiver apenas `Docker`, inspecionar subdiretórios de 1º nível (ignorando `.git`, `.hivemind`, `.worktrees`, `node_modules`, `dist`, `build`) para detectar stacks de monorepo (ex.: `IPG` → `Java / Gradle + React / TypeScript`).
+1. **`DetectStack` em `stack.go`:** quando a raiz não tiver manifestos ou tiver apenas `Docker`, inspecionar subdiretórios de 1º nível (ignorando `.git`, `.hivemind`, `.worktrees`, `node_modules`, `dist`, `build`) para detectar stacks de monorepo (ex.: `org-alpha` → `Java / Gradle + React / TypeScript`).
 2. **`ignoredDirs` em `explorer.go` e `watcher.go`:** incluir `.worktrees` para não indexar nem criar watchers `fsnotify` em worktrees externas de outros agentes.
 
 ---
@@ -156,8 +156,8 @@ Campos opcionais em `settings` do `.hivemind/team.yaml`:
 3. `ide/internal/idecore/idecore_test.go`:
    - `TestDetectStackMonorepoSubdirs`: detecta stack em subpastas de 1º nível (`web/package.json` + `api/build.gradle`) ignorando `.worktrees/`.
 
-### Critério de Aceite em Uso Real (Re-teste no `IPG`)
-- Repetir uma revisão de PR de porte equivalente ao PR #716 no `IPG`:
+### Critério de Aceite em Uso Real (Re-teste no `org-alpha`)
+- Repetir uma revisão de PR de porte equivalente a um PR grande no `org-alpha`:
   - O Chefe continua validando contratos/rotas fora do diff sem perder precisão.
   - Chamadas `list_dir` caem próximo de zero (substituídas por `search_text` / `find_files`).
   - Prompt por chamada não passa de ~40k–50k tokens (teto estável graças à compactação *in-turn*) em vez de crescer para 146k+.

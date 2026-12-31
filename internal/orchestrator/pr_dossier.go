@@ -70,7 +70,7 @@ func extractReviewPRNumber(objective string) int {
 var rePRBracketTag = regexp.MustCompile(`(?i)\bPR\s*#\d+\s*\[([^\]]+)\]`)
 
 // resolveReviewGitHubAndRepo detects when a PR review targets a nested git
-// repository (e.g. "Revisar PR #220 [ipg-mobile]" inside an umbrella workspace)
+// repository (e.g. "Revisar PR #220 [app-mobile]" inside an umbrella workspace)
 // and returns the dedicated githubx.Client and "owner/repo" slug for that nested
 // repository so preloaded dossiers, ephemeral worktrees, and github_* tools all
 // target the right GitHub repo instead of the root repository.

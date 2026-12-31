@@ -9,7 +9,7 @@ const svg = (d: string, size = 15, extra = "") =>
 export const icons = {
   brand: `<img class="brand-mark" src="/brand/hivemind-icon.png" width="18" height="18" alt="" />`,
   brandHero: `<img class="brand-hero-mark" src="/brand/hivemind-icon.png" width="72" height="72" alt="" />`,
-  // Activity bar: outline (estilo traço fino, próximo do Lucide do IPG) sem sair de Material Symbols (D6).
+  // Activity bar: outline (estilo traço fino, próximo do Lucide) sem sair de Material Symbols (D6).
   explorer: ms("folder_open", 17),
   team: ms("groups", 17),
   swarm: ms("hub", 17),

@@ -57,7 +57,7 @@ Entrevista guiada para iniciar um projeto do ZERO no modo Planejar · Projeto SD
 
 Gera a documentação completa de Spec-Driven Development na fase de docs (após o Discovery), usando APENAS write_doc (.md em docs/, specs/, .specify/, README.md). Código permanece bloqueado até os gates serem aprovados.
 
-## Artefatos obrigatórios (layout padrão HiveMind/ipg)
+## Artefatos obrigatórios (layout padrão HiveMind)
 1. **specs/01-spec.md** — visão do produto; escopo; NÃO-escopo; personas; requisitos funcionais numerados (RF-xx); requisitos não funcionais (RNF-xx); critérios de aceite testáveis por requisito.
 2. **specs/02-arquitetura.md** — estilo arquitetural (monólito modular primeiro, microsserviços só com razão concreta); componentes e fronteiras; modelo de dados (entidades, chaves, índices); fluxos principais (sequência); segurança (autenticação, autorização, PII); observabilidade (logs estruturados, métricas, traces).
 3. **docs/adr/NNNN-titulo.md** — um ADR por decisão relevante (stack, persistência, mensageria, consistência): Contexto → Decisão → Consequências (curto e objetivo).
