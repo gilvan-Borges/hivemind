@@ -27,7 +27,7 @@ var openCodeZenDefaults = []string{"glm-5.3", "glm-5.2", "claude-sonnet-5", "cla
 // usa o Zen. Devolve "" quando o catálogo do Zen não tem modelo pago de conversa.
 func OpenCodeDefaultModel(ctx context.Context) string {
 	apiKey, zenBase, err := openCodeCredentials(ctx)
-	if err != nil || apiKey == "" || !openCodeGoRefused(ctx, resolveGoCatalogURL(zenBase), apiKey) {
+	if err != nil || apiKey == "" || !openCodeGoRefused(ctx, zenBase, apiKey) {
 		return "opencode-go:" + openCodeGoDefault
 	}
 	models, err := fetchOpenCodeCatalog(ctx, "zen", zenBase, apiKey)
@@ -61,10 +61,15 @@ func pickZenModel(models []AgyModel) string {
 }
 
 // openCodeGoRefused só devolve true quando o servidor nega o acesso. Falha de
-// rede ou qualquer outra resposta não prova que falta a assinatura.
-func openCodeGoRefused(ctx context.Context, goBase, apiKey string) bool {
+// rede ou qualquer outra resposta não prova que falta a assinatura. O pedido usa
+// o mesmo endereço e os mesmos cabeçalhos do uso real, porém sem novas tentativas.
+func openCodeGoRefused(ctx context.Context, zenBase, apiKey string) bool {
 	reqCtx, cancel := context.WithTimeout(ctx, defaultModelProbe)
 	defer cancel()
+	goBase := resolveGoCatalogURL(zenBase)
+	if rt := lookupOpenCodeRoute(reqCtx, "go", openCodeGoDefault, apiKey, zenBase); rt.Protocol == "chat-completions" {
+		goBase = rt.BaseURL
+	}
 	body := fmt.Sprintf(`{"model":%q,"max_tokens":1,"messages":[{"role":"user","content":"ok"}]}`, openCodeGoDefault)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, strings.TrimRight(goBase, "/")+"/chat/completions", strings.NewReader(body))
 	if err != nil {
@@ -72,7 +77,8 @@ func openCodeGoRefused(ctx context.Context, goBase, apiKey string) bool {
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Transport: &openCodeTransport{base: sharedHTTPTransport(), fallback: newFallbackSessionID()}}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}

@@ -49,7 +49,15 @@ func TestOpenCodeDefaultModelFollowsSubscription(t *testing.T) {
 					t.Errorf("chave ausente em %s", r.URL.Path)
 				}
 				switch r.URL.Path {
-				case "/zen/go/v1/chat/completions":
+				case "/zen/go/v1/models":
+					// Como no serviço real, cada modelo indica o próprio endereço.
+					_, _ = fmt.Fprintf(w, `{"data":[{"id":"glm-5.3","api":{"chat-completions":{"base_url":"http://%s/inference/go/v1"}}}]}`, r.Host)
+				case "/inference/go/v1/chat/completions":
+					if r.Header.Get("x-opencode-session") == "" {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = io.WriteString(w, `{"error":"missing x-opencode-session"}`)
+						return
+					}
 					sent, _ := io.ReadAll(r.Body)
 					if !strings.Contains(string(sent), `"max_tokens":1`) {
 						t.Errorf("a verificação deveria ser mínima: %s", sent)
