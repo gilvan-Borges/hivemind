@@ -103,7 +103,10 @@ func OpenAIDefaultModel(ctx context.Context) string {
 	if u, err := url.Parse(base); base == "" || err != nil || strings.EqualFold(u.Hostname(), "api.openai.com") {
 		return openAIDefaultModel
 	}
-	ids := listOpenAICompatibleModels(ctx, base, resolveEnvForContext(ctx, "openai", "OPENAI_API_KEY"))
+	ids, ok := listOpenAICompatibleModels(ctx, base, resolveEnvForContext(ctx, "openai", "OPENAI_API_KEY"))
+	if !ok {
+		return openAIDefaultModel
+	}
 	for _, want := range []string{openAIDefaultModel, "grok-4.7", "grok-4"} {
 		for _, id := range ids {
 			if strings.EqualFold(id, want) {
@@ -116,45 +119,47 @@ func OpenAIDefaultModel(ctx context.Context) string {
 			return "openai:" + id
 		}
 	}
-	if len(ids) > 0 {
-		return ""
-	}
-	return openAIDefaultModel
+	return ""
 }
 
-func listOpenAICompatibleModels(ctx context.Context, base, apiKey string) []string {
+// listOpenAICompatibleModels devolve ok=false quando o servidor não respondeu
+// uma lista válida; uma lista vazia com ok=true diz que ele não tem modelos.
+func listOpenAICompatibleModels(ctx context.Context, base, apiKey string) (ids []string, ok bool) {
 	reqCtx, cancel := context.WithTimeout(ctx, defaultModelProbe)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/models", nil)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil
+		return nil, false
 	}
 	var parsed struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data json.RawMessage `json:"data"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&parsed) != nil {
-		return nil
+	var models []struct {
+		ID string `json:"id"`
 	}
-	ids := make([]string, 0, len(parsed.Data))
-	for _, m := range parsed.Data {
+	// Sem "data" não é uma lista de modelos; "data": null é uma lista vazia.
+	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&parsed) != nil ||
+		len(parsed.Data) == 0 || json.Unmarshal(parsed.Data, &models) != nil {
+		return nil, false
+	}
+	ids = make([]string, 0, len(models))
+	for _, m := range models {
 		if id := strings.TrimSpace(m.ID); id != "" {
 			ids = append(ids, id)
 		}
 	}
-	return ids
+	return ids, true
 }
 
 // isChatModelID descarta modelos que não conversam. O "@" também sai porque

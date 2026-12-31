@@ -91,8 +91,10 @@ func TestOpenAIDefaultModelFollowsEndpoint(t *testing.T) {
 		{"só Grok", `{"data":[{"id":"grok-imagine-image"},{"id":"grok-4"}]}`, "grok-4"},
 		{"servidor local", `{"data":[{"id":"nomic-embed-text"},{"id":"llama3.1:8b"}]}`, "openai:llama3.1:8b"},
 		{"sem modelo de conversa", `{"data":[{"id":"nomic-embed-text"}]}`, ""},
-		{"lista vazia", `{"data":[]}`, "gpt-5"},
+		{"lista vazia", `{"data":[]}`, ""},
+		{"lista nula", `{"data":null}`, ""},
 		{"resposta inválida", `oi`, "gpt-5"},
+		{"resposta sem lista", `{"error":"x"}`, "gpt-5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateDefaultModelEnv(t)
