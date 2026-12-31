@@ -149,3 +149,46 @@ func TestRunTurnWithoutTeamOrAIReturnsClearError(t *testing.T) {
 		t.Fatalf("erro = %v, esperado ErrNoAIConnected", err)
 	}
 }
+
+func TestDefaultTeamAsksAccountForModel(t *testing.T) {
+	prev := accountModel
+	t.Cleanup(func() { accountModel = prev })
+	accountModel = map[string]func(context.Context) string{
+		"opencode": func(context.Context) string { return "opencode:glm-5.3" },
+		"openai":   func(context.Context) string { return "openai:llama3.1:8b" },
+	}
+	for provider, want := range map[string]string{"opencode": "opencode:glm-5.3", "openai": "openai:llama3.1:8b"} {
+		withConnectedProviders(t, provider)
+		cfg, err := EnsureTeam(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range cfg.Teams[0].Agents {
+			if a.Model != want || a.Provider != provider {
+				t.Errorf("%s: agente %s usa %s/%s, esperado %s", provider, a.Name, a.Provider, a.Model, want)
+			}
+		}
+	}
+}
+
+func TestDefaultTeamWithoutSuitableModel(t *testing.T) {
+	prev := accountModel
+	t.Cleanup(func() { accountModel = prev })
+	none := func(context.Context) string { return "" }
+	accountModel = map[string]func(context.Context) string{"opencode": none, "openai": none}
+
+	withConnectedProviders(t, "openai", "openrouter")
+	if got, err := defaultTeamModel(t.TempDir()); err != nil || got != "google/gemini-3.8-flash" {
+		t.Fatalf("deveria usar a próxima IA conectada: %q, %v", got, err)
+	}
+
+	withConnectedProviders(t, "opencode")
+	dir := t.TempDir()
+	_, err := NewSessionManager(nil).RunTurnWithOptions(context.Background(), "", dir, "", "oi", "", "", "auto", nil)
+	if err != ErrNoDefaultModel {
+		t.Fatalf("erro = %v, esperado ErrNoDefaultModel sem prefixo", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".hivemind")); !os.IsNotExist(err) {
+		t.Fatalf("não deveria criar arquivos no projeto (stat: %v)", err)
+	}
+}

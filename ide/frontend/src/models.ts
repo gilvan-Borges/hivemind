@@ -65,6 +65,7 @@ export function inferModelProvider(modelSpec: string, includeDefaultBlank = fals
   if (low.startsWith("opencode:") || low.startsWith("opencode/") || low === "opencode") return "opencode";
   if (low === "agy" || low.startsWith("agy:") || state.models.some((m) => m.slug.toLowerCase() === low)) return "agy";
   if (low === "vertex" || low.startsWith("vertex:") || low.startsWith("vertex/")) return "vertex";
+  if (low.startsWith("openai:")) return "openai";
   if (low.includes("/")) return "openrouter";
   if (low.startsWith("gemini")) return "gemini";
   if (low.startsWith("claude")) return "anthropic";

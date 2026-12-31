@@ -40,3 +40,18 @@ func TestNormalizeProviderOpenRouter(t *testing.T) {
 		t.Fatal("expected reserved agent name jev to fail validation")
 	}
 }
+
+func TestNormalizeProviderOpenAICompatible(t *testing.T) {
+	for model, want := range map[string]string{
+		"grok-4":                     "openai",
+		"openai:llama3.1:8b":         "openai",
+		"openai:acme/modelo-local":   "openai",
+		"openai/gpt-4.1":             "openrouter",
+		"x-ai/grok-4.7":              "openrouter",
+		"vertex:gemini-flash-latest": "vertex",
+	} {
+		if got := NormalizeProvider("", model); got != want {
+			t.Errorf("NormalizeProvider(%q) = %q, esperado %q", model, got, want)
+		}
+	}
+}
