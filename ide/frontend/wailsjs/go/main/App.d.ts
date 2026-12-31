@@ -94,6 +94,8 @@ export function DoctorAgy():Promise<modelx.AgyStatus>;
 
 export function DownloadUpdate(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number):Promise<string>;
 
+export function EnsureTeam(arg1:string):Promise<team.File>;
+
 export function EnsureTeamMemory(arg1:string):Promise<string>;
 
 export function ExternalSessions():Promise<Array<extsess.ExternalSession>>;

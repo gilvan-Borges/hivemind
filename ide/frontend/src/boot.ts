@@ -13,7 +13,7 @@ import { handleResidentLaneEvent, openResidentTab, refreshResidentStatus, setRes
 import { installRenderGuardFlushHooks, renderGuard } from "./render-guard";
 import { mountShell, renderFileMenu, renderProjectTabsBar, switchProjectTab, syncActivityButtons, syncLayoutVisibility, updateHeaderAndStatusBar, updateStatusBar } from "./shell";
 import { TEAM_CONFIG_TAB_KEY, api, askConfirm, beginBusyOp, endBusyOp, findLaneWithContext, hasDirtyTabs, loadFromProjectContext, nextProjectSeq, normalizePathKey, saveActiveToProjectContext, setStatus, state, toastError, triggerEnterMotion } from "./state";
-import { openTeamConfigTab, updateMissionBoardIfOpen } from "./teamconfig";
+import { updateMissionBoardIfOpen } from "./teamconfig";
 import { handleLSPDiagnosticsEvent, initLSPHooks, refreshLSPStatus } from "./lsp";
 import { handlePTYOutputEvent, renderTerminalDrawer } from "./terminal";
 import { countTurnFiles } from "./companion/logic";
@@ -738,9 +738,6 @@ export async function boot() {
     state.os = init.os || "windows";
     if (init.initialProject?.root) {
       applyProject(init.initialProject);
-      if (!init.initialProject.hasTeam) {
-        void openTeamConfigTab();
-      }
       bootstrapAsync(init.initialProject.root);
     } else {
       syncActivityButtons();
@@ -1014,9 +1011,6 @@ export async function openProjectPath(dir: string, inNewTab = true) {
       state.projectLoading = { active: false, label: "" };
       applyProject(proj, inNewTab);
       bootstrapAsync(proj.root);
-      if (!proj.hasTeam) {
-        void openTeamConfigTab();
-      }
     } catch (err: any) {
       toastError("abrir a pasta do projeto", err);
     } finally {

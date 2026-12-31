@@ -1067,8 +1067,10 @@ export function renderEditorBody() {
     <div class="editor-live-wrap">
       <div id="editor-review-bar"></div>
       <div id="editor-inline-ai-layer"></div>
-      <div id="editor-find-layer"></div>
-      <div id="cm-host" style="flex:1;min-width:0;height:100%;overflow:hidden"></div>
+      <div class="editor-code-stack">
+        <div id="editor-find-layer"></div>
+        <div id="cm-host" class="editor-cm-host"></div>
+      </div>
     </div>
     ${inspectHtml}
   `;

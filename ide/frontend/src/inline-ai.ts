@@ -291,7 +291,7 @@ export function renderInlineEditBar(): void {
   layer.innerHTML = `
     <div class="inline-edit-bar" role="dialog" aria-label="Edição Inline com IA (Ctrl+K)">
       <div class="inline-edit-row">
-        <span class="tok-pill">${icons.sparkle}<span>Ctrl+K · ${escapeHtml(rangeBadge)}</span></span>
+        <span class="tok-pill">${icons.sparkle}<span>${escapeHtml(rangeBadge)}</span></span>
         <input
           id="inline-edit-input"
           class="inline-edit-input"

@@ -4,6 +4,7 @@ import { renderMarkdownLite, renderMarkdownStreamed } from "./markdown";
 import { AsyncLruCache } from "./media-cache";
 import { setHtmlIfChanged } from "./html-cache";
 import { createRequestSequencer } from "./request-seq";
+import { RUN_ERROR_ACTION_LABEL, describeRunError, type RunErrorAction } from "./run-errors";
 import { formatPlanAnnotationsFeedback, splitPlanBlocks, type PlanAnnotation } from "./plan-annotator";
 import type { ChatMessage, PermissionMode, RunMode, TeamLane } from "./types";
 import { MAX_DRAFT_IMAGES, chipForAgent, cursorToolPhrase, escapeHtml, exactTokens, formatMicroUsd, formatTokens, imageSlotsAvailable, modelChipHtml, permissionModeLabel, roleHeading, roleLabelPt, runModeLabel, safeImageSrc, splitAssistantBlocks } from "./utils";
@@ -15,10 +16,11 @@ import { refreshDiffs, refreshDiffsAndSummarize } from "./git";
 import { activeLane, buildAgentRuntimes, createLane, ensureThinkingTicker, formatElapsedThinking, getVisibleSplitLanes, markThinkingDone, markToolsDone, renderLaneBarOnly, renderPipelineBar, stopLaneRunningAgents, toggleSplitLanes } from "./lanes";
 import { syncHiveBinding } from "./resident";
 import { renderModalLayer } from "./modals";
-import { openSidebarView, renderProjectTabsBar, syncChatExpandLayout, toggleChatExpanded, updateStatusBar } from "./shell";
+import { openIdeSettingsTab } from "./ide-settings";
+import { hasNoConnectedAI, openSidebarView, renderProjectTabsBar, syncChatExpandLayout, toggleChatExpanded, updateStatusBar } from "./shell";
 import { api, setRunMode, setStatus, state, toastError } from "./state";
 import { mountLanePTY } from "./terminal";
-import { openTeamMemoryFile, updateMissionBoardIfOpen } from "./teamconfig";
+import { openTeamConfigTab, openTeamMemoryFile, updateMissionBoardIfOpen } from "./teamconfig";
 
 export let chatFlushRaf = 0;
 
@@ -611,6 +613,24 @@ function chiefBadgeHtml(m: ChatMessage): string {
       ? modelChipHtml(chipForAgent(ag))
       : "";
   return `<span class="msg-badge badge-chief">${escapeHtml(role)}${chip ? ` ${chip}` : ""}</span>`;
+}
+
+function renderRunErrorBody(raw: string): string {
+  const view = describeRunError(raw);
+  if (!view) return escapeHtml(raw);
+  // Sem quebras entre as tags: .msg-body preserva espaços em branco.
+  return [
+    `<div class="run-error-title">${escapeHtml(view.title)}</div>`,
+    `<div class="run-error-hint">${escapeHtml(view.hint)}</div>`,
+    `<div class="run-error-actions">${view.actions.map((a, i) => `<button type="button" class="mini ${i === 0 ? "primary" : ""}" data-run-error-action="${a}">${RUN_ERROR_ACTION_LABEL[a]}</button>`).join("")}</div>`,
+    `<details class="run-error-details"><summary>Detalhes técnicos</summary><div class="run-error-raw">${escapeHtml(raw)}</div></details>`,
+  ].join("");
+}
+
+function runErrorAction(action: RunErrorAction): void {
+  if (action === "connect-ai") void openIdeSettingsTab("providers", { providersTab: "profiles" });
+  else if (action === "configure-team") void openTeamConfigTab();
+  else void openFileInEditor(".hivemind/team.yaml", "team.yaml");
 }
 
 function renderToolGroup(tools: Array<{ name: string; target: string }>, open: boolean): string {
@@ -1277,7 +1297,9 @@ export function updateMessageElement(el: HTMLElement, m: ChatMessage) {
     ? renderAssistantBody(sanitizedMessageText(m), streamOpen, m.id)
     : m.kind === "system"
       ? renderMarkdownLite(m.text)
-      : escapeHtml(m.text);
+      : m.kind === "error"
+        ? renderRunErrorBody(m.text)
+        : escapeHtml(m.text);
   const badgeHtml = m.kind === "chief"
     ? chiefBadgeHtml(m)
     : `<span class="msg-badge badge-${m.kind}">${escapeHtml(m.label)}</span>`;
@@ -1294,6 +1316,9 @@ export function updateMessageElement(el: HTMLElement, m: ChatMessage) {
     ${imgsHtml}
     ${tokHtml}
   `;
+  el.querySelectorAll<HTMLButtonElement>("[data-run-error-action]").forEach((btn) => {
+    btn.addEventListener("click", () => runErrorAction(btn.dataset.runErrorAction as RunErrorAction));
+  });
   el.querySelectorAll("[data-preview-img]").forEach((imgEl) => {
     imgEl.addEventListener("click", () => {
       state.imagePreviewUrl = (imgEl as HTMLElement).dataset.previewImg || "";
@@ -1454,11 +1479,17 @@ export function rebuildChatMessagesFull() {
     empty.innerHTML = `
       <div class="chat-empty-icon">${icons.brandHero}</div>
       <div class="chat-empty-title">Como a equipe pode ajudar?</div>
+      <div class="chat-connect-ai" id="chat-connect-ai" ${hasNoConnectedAI() ? "" : "hidden"}>
+        <div class="run-error-title">Nenhuma IA conectada</div>
+        <div class="chat-empty-sub">Conecte uma conta ou chave para a equipe responder.</div>
+        <button type="button" class="mini primary" id="btn-chat-connect-ai">${icons.cloud}<span>Conectar IA</span></button>
+      </div>
       <div class="chat-empty-sub">Descreva o objetivo, cole um print ou escolha um ponto de partida:</div>
       <div class="chat-starters">
         ${starters.map((s) => `<button type="button" class="chat-starter-btn" data-starter-prompt="${escapeHtml(s.prompt)}">${icons.sparkle}<span>${escapeHtml(s.label)}</span></button>`).join("")}
       </div>
     `;
+    empty.querySelector("#btn-chat-connect-ai")?.addEventListener("click", () => runErrorAction("connect-ai"));
     empty.querySelectorAll<HTMLButtonElement>("[data-starter-prompt]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const prompt = btn.dataset.starterPrompt || "";
@@ -2075,7 +2106,8 @@ export async function sendToChief(overrideText?: string, overrideMode?: RunMode)
   }
 
   const runProjectId = state.activeProjectId;
-  const runProjectRoot = state.project.root;
+  const runProject = state.project;
+  const runProjectRoot = runProject.root;
   lane.running = true;
   lane.runStartedAt = Date.now();
   lane.canceledByUser = false;
@@ -2105,6 +2137,18 @@ export async function sendToChief(overrideText?: string, overrideMode?: RunMode)
       void syncHiveBinding();
       setStatus("Agent Hive continuou a conversa.");
       return;
+    }
+    if (!runProject.hasTeam && backend.EnsureTeam) {
+      const cfg = await backend.EnsureTeam(runProjectRoot).catch(() => null); // o próprio envio explica o erro
+      if (cfg) {
+        runProject.teamConfig = cfg;
+        runProject.hasTeam = true;
+        if (state.project === runProject) {
+          lane.agents = buildAgentRuntimes(lane.teamName);
+          updateStatusBar();
+          updateMissionBoardIfOpen();
+        }
+      }
     }
     const payloadImgs = attached.map((x) => ({ name: x.name, mimeType: x.mimeType, dataBase64: x.dataBase64 }));
     const res = backend.StartRunWithOptions
@@ -2146,7 +2190,13 @@ export async function sendToChief(overrideText?: string, overrideMode?: RunMode)
           text: errText,
         });
       }
-      toastError("executar a tarefa com a equipe", err);
+      setStatus("A tarefa não foi concluída.");
+      // O erro já aparece na conversa; o aviso flutuante só é útil se ela não estiver à vista.
+      const inView = state.showRightAI && state.activeProjectId === runProjectId && activeLane()?.id === lane.id;
+      if (!inView) {
+        const known = describeRunError(errText);
+        toastError("executar a tarefa com a equipe", known ? `${known.title}.` : err);
+      }
     }
   } finally {
     lane.running = false;

@@ -1301,7 +1301,9 @@ export function renderGitSidebarHtml(proj: ProjectInfo | null): string {
               : !state.prs.loadedOnce
                 ? `<div class="dim">Clique em "Carregar" para buscar PRs e Issues.</div>`
                 : state.prs.list.length === 0
-                  ? `<div class="dim">Nenhum Pull Request aberto.</div>`
+                  ? gh && !gh.loggedIn
+                    ? `<div class="dim">Conecte o GitHub para ver os Pull Requests deste projeto.</div><button type="button" class="mini primary" id="btn-prs-connect-github" style="margin-top:8px">Conectar GitHub</button>`
+                    : `<div class="dim">Nenhum Pull Request aberto.</div>`
                   : state.prs.list.map((pr, idx) => renderPrCardHtml(pr, idx, { showResponseBadge: true })).join("")
             }
           </div>
@@ -2063,9 +2065,9 @@ export function bindGitSidebarEvents() {
     renderLeftSidebar();
     void openGitHubModal();
   });
-  document.getElementById("btn-github-connector")?.addEventListener("click", () => {
-    void openGitHubModal();
-  });
+  for (const id of ["btn-github-connector", "btn-prs-connect-github"]) {
+    document.getElementById(id)?.addEventListener("click", () => void openGitHubModal());
+  }
   document.getElementById("menu-jira-connector")?.addEventListener("click", () => {
     state.gitMoreMenuOpen = false;
     renderLeftSidebar();
@@ -2309,6 +2311,7 @@ export function bindGitSidebarEvents() {
     try {
       const cfg = await backend.UpdateProjectJira(state.project.root, val);
       state.project.teamConfig = cfg;
+      state.project.hasTeam = true;
       if (state.teamConfigDraft) {
         state.teamConfigDraft.jiraProject = cfg.settings.jira_project || "";
         state.teamConfigDraft.jiraEnabled = cfg.settings.jira_enabled;

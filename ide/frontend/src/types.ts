@@ -1214,6 +1214,7 @@ export interface WailsBackendApp {
   DoctorAgy(): Promise<AgyStatus>;
   ScanAllProviders?(workspace: string): Promise<ProvidersScanReport>;
   SaveTeamWizard(workspace: string, input: WizardInputPayload): Promise<TeamFile>;
+  EnsureTeam?(workspace: string): Promise<TeamFile>;
   SaveSkillAssignments(workspace: string, assignments: SkillAssignment[]): Promise<TeamFile>;
   SetActiveTeam(workspace: string, teamName: string): Promise<TeamFile>;
   DeleteTeam(workspace: string, teamName: string): Promise<TeamFile>;

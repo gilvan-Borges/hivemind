@@ -17,6 +17,11 @@ func (a *App) SaveTeamWizard(workspace string, input idecore.WizardInput) (team.
 	return idecore.BuildTeamFromWizard(workspace, input)
 }
 
+// EnsureTeam returns the project team, creating the default one when none exists yet.
+func (a *App) EnsureTeam(workspace string) (team.File, error) {
+	return idecore.EnsureTeam(workspace)
+}
+
 // SaveSkillAssignments updates settings.skill_assignments in .hivemind/team.yaml.
 func (a *App) SaveSkillAssignments(workspace string, assignments []team.SkillAssignment) (team.File, error) {
 	return idecore.SaveSkillAssignments(workspace, assignments)
