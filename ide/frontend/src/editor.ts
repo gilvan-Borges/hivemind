@@ -7,7 +7,7 @@ import { refreshDiffs } from "./git";
 import { openCommandPalette, openQuickOpen } from "./quickopen";
 import { bindResidentViewEvents, renderResidentViewHtml } from "./resident";
 import { bindIdeSettingsEvents, renderIdeSettingsPageHtml } from "./ide-settings";
-import { renderProjectTabsBar, syncActivityButtons, syncChatExpandLayout, syncLayoutVisibility } from "./shell";
+import { closeSidebarDrawer, renderProjectTabsBar, syncActivityButtons, syncChatExpandLayout, syncLayoutVisibility } from "./shell";
 import { api, askConfirm, beginBusyOp, endBusyOp, setStatus, state, toastError, triggerEnterMotion } from "./state";
 import { bindAIUsagePageEvents, renderAIUsagePageHtml } from "./modals";
 import { bindMissionBoardEvents, bindTeamConfigEvents, openMissionControlTab, openTeamConfigTab, openTeamMemoryFile, renderMissionBoardHtml, renderTeamConfigPageHtml } from "./teamconfig";
@@ -109,6 +109,7 @@ let openFileSeq = 0;
 function activateOpenedTab(tab: EditorTab, targetLine?: number, targetCol?: number) {
   if (targetLine && /\.md$/i.test(tab.name)) tab.mdView = "source";
   state.activeEditorPath = tab.relPath;
+  closeSidebarDrawer();
   renderEditorTabs();
   renderEditorBody();
   highlightActiveTreeRow();
@@ -293,9 +294,14 @@ export function renameOpenFileTabs(tabs: EditorTab[], from: string, to: string):
   return renamed;
 }
 
+let shownTabPath = "";
+
 export function renderEditorTabs() {
   const tabsEl = document.getElementById("editor-tabs");
   if (!tabsEl) return;
+  const activated = state.activeEditorPath !== shownTabPath;
+  shownTabPath = state.activeEditorPath;
+  if (activated) closeSidebarDrawer();
   tabsEl.innerHTML = state.editorTabs.map((t) => {
     const tabIcon =
       t.kind === "resident"
@@ -312,7 +318,7 @@ export function renderEditorTabs() {
                   ? icons.gitSmall
                   : fileBadge(t.name);
     return `
-      <div class="editor-tab ${t.relPath === state.activeEditorPath ? "active" : ""}" data-tab="${escapeHtml(t.relPath)}">
+      <div class="editor-tab ${t.relPath === state.activeEditorPath ? "active" : ""}" data-tab="${escapeHtml(t.relPath)}" title="${escapeHtml(t.kind === "file" ? t.relPath : t.name)}">
         ${tabIcon}
         <span>${escapeHtml(t.name)}</span>
         <span class="dirty-dot" data-dirty-for="${escapeHtml(t.relPath)}" style="display:${t.dirty ? "inline-flex" : "none"}">${icons.dot}</span>
@@ -320,6 +326,7 @@ export function renderEditorTabs() {
       </div>
     `;
   }).join("");
+  if (activated) tabsEl.querySelector(".editor-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
   tabsEl.querySelectorAll("[data-tab]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -1017,14 +1024,14 @@ export function renderEditorBody() {
 
   if (isMdFile && activeTab.mdView !== "source") {
     body.innerHTML = `
-      <div class="editor-breadcrumb">
-        <span class="dim">${escapeHtml(activeTab.relPath)}</span>
+      <div class="editor-breadcrumb is-one-line">
+        <span class="dim" title="${escapeHtml(activeTab.relPath)}">${escapeHtml(activeTab.relPath)}</span>
         <div class="spacer"></div>
-        <button class="mini ${isBlameActive ? "active" : ""}" id="btn-editor-blame" title="Git Blame por linha">${icons.gitSmall}<span>Blame</span></button>
-        <button class="mini ${isHistoryActive ? "active" : ""}" id="btn-editor-history" title="Histórico de commits do arquivo">${icons.sessions}<span>Histórico</span></button>
+        <button class="mini ${isBlameActive ? "active" : ""}" id="btn-editor-blame" aria-label="Blame" title="Git Blame por linha">${icons.gitSmall}<span class="eb-label is-minor">Blame</span></button>
+        <button class="mini ${isHistoryActive ? "active" : ""}" id="btn-editor-history" aria-label="Histórico" title="Histórico de commits do arquivo">${icons.sessions}<span class="eb-label is-minor">Histórico</span></button>
         <button class="mini primary" id="btn-md-preview" title="Visualização renderizada do Markdown (padrão)">Visualização</button>
         <button class="mini" id="btn-md-source" title="Ver e editar o código-fonte do Markdown">Código</button>
-        <button class="mini primary" id="btn-save-file" ${activeTab.dirty ? "" : "disabled"}>${icons.save}<span>Salvar (Ctrl+S)</span></button>
+        <button class="mini primary" id="btn-save-file" aria-label="Salvar" title="Salvar (Ctrl+S)" ${activeTab.dirty ? "" : "disabled"}>${icons.save}<span class="eb-label">Salvar<span class="eb-key"> (Ctrl+S)</span></span></button>
       </div>
       <div class="md-preview" id="md-preview-scroll"><div class="md-preview-inner">${renderMarkdownLite(activeTab.content)}</div></div>
       ${inspectHtml}
@@ -1053,16 +1060,16 @@ export function renderEditorBody() {
   }
 
   body.innerHTML = `
-    <div class="editor-breadcrumb">
-      <span class="dim">${escapeHtml(activeTab.relPath)}</span>
+    <div class="editor-breadcrumb is-one-line">
+      <span class="dim" title="${escapeHtml(activeTab.relPath)}">${escapeHtml(activeTab.relPath)}</span>
       <div class="spacer"></div>
       ${isMdFile
         ? `<button class="mini" id="btn-md-preview" title="Voltar para a visualização renderizada">Visualização</button><button class="mini primary" id="btn-md-source" title="Editar o código-fonte do Markdown">Código</button>`
-        : `<button class="mini" id="btn-inline-edit" title="Editar seleção ou inserir código com IA (Ctrl+K)">${icons.sparkle}<span>Editar IA (Ctrl+K)</span></button><button class="mini ${state.ghostTextEnabled ? "active" : ""}" id="btn-toggle-ghost" title="${escapeHtml(ghostButtonTitle())}">${icons.bolt}<span>Ghost</span></button><button class="mini" id="btn-editor-find" title="Localizar e Substituir no arquivo (Ctrl+F / Ctrl+H)">${icons.search}<span>Localizar</span></button><button class="mini" id="btn-send-selection" title="Envia as linhas selecionadas para o chat do Chefe (Ctrl+L)">${icons.send}<span>Chefe (Ctrl+L)</span></button>`
+        : `<button class="mini" id="btn-inline-edit" aria-label="Editar IA" title="Editar seleção ou inserir código com IA (Ctrl+K)">${icons.sparkle}<span class="eb-label">Editar IA<span class="eb-key"> (Ctrl+K)</span></span></button><button class="mini ${state.ghostTextEnabled ? "active" : ""}" id="btn-toggle-ghost" aria-label="Ghost" title="${escapeHtml(ghostButtonTitle())}">${icons.bolt}<span class="eb-label is-minor">Ghost</span></button><button class="mini" id="btn-editor-find" aria-label="Localizar" title="Localizar e Substituir no arquivo (Ctrl+F / Ctrl+H)">${icons.search}<span class="eb-label is-minor">Localizar</span></button><button class="mini" id="btn-send-selection" aria-label="Enviar ao Chefe" title="Envia as linhas selecionadas para o chat do Chefe (Ctrl+L)">${icons.send}<span class="eb-label is-minor">Chefe (Ctrl+L)</span></button>`
       }
-      <button class="mini ${isBlameActive ? "active" : ""}" id="btn-editor-blame" title="Git Blame por linha">${icons.gitSmall}<span>Blame</span></button>
-      <button class="mini ${isHistoryActive ? "active" : ""}" id="btn-editor-history" title="Histórico de commits do arquivo">${icons.sessions}<span>Histórico</span></button>
-      <button class="mini primary" id="btn-save-file" ${activeTab.dirty ? "" : "disabled"}>${icons.save}<span>Salvar (Ctrl+S)</span></button>
+      <button class="mini ${isBlameActive ? "active" : ""}" id="btn-editor-blame" aria-label="Blame" title="Git Blame por linha">${icons.gitSmall}<span class="eb-label is-minor">Blame</span></button>
+      <button class="mini ${isHistoryActive ? "active" : ""}" id="btn-editor-history" aria-label="Histórico" title="Histórico de commits do arquivo">${icons.sessions}<span class="eb-label is-minor">Histórico</span></button>
+      <button class="mini primary" id="btn-save-file" aria-label="Salvar" title="Salvar (Ctrl+S)" ${activeTab.dirty ? "" : "disabled"}>${icons.save}<span class="eb-label">Salvar<span class="eb-key"> (Ctrl+S)</span></span></button>
     </div>
     <div class="editor-live-wrap">
       <div id="editor-review-bar"></div>
