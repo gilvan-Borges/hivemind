@@ -163,7 +163,7 @@ function renderAgentHiveSectionHtml(): string {
         <div class="ide-settings-card-head">
           <div>
             <h3>Modelo, Workstream &amp; Roteamento</h3>
-            <div class="dim">Defina provedor, modelo padrão, fluxo de trabalho e failover automático via Jev para o Agent Hive.</div>
+            <div class="dim">Defina provedor, modelo padrão, fluxo de trabalho e troca automática de IA (Jev) para o Agent Hive.</div>
           </div>
           <button type="button" class="mini primary" id="ide-hive-save-cfg">${icons.save}<span>Salvar Modelo &amp; Rota</span></button>
         </div>
@@ -194,8 +194,8 @@ function renderAgentHiveSectionHtml(): string {
         <label class="ide-settings-toggle-row">
           <input type="checkbox" id="ide-hive-jev-failover" ${st?.jevFailover ? "checked" : ""} />
           <div>
-            <div class="ide-settings-toggle-title">Failover automático via Jev</div>
-            <div class="dim">Se a rota escolhida falhar ao iniciar, o Jev tenta automaticamente o próximo provedor saudável elegível.</div>
+            <div class="ide-settings-toggle-title">Trocar de IA quando uma falhar (Jev)</div>
+            <div class="dim">Se a IA escolhida não responder ao iniciar, o Jev tenta a próxima que estiver funcionando.</div>
           </div>
         </label>
       </section>
@@ -273,7 +273,7 @@ function renderAgentHiveSectionHtml(): string {
           <input type="checkbox" id="ide-hive-experimental-unisolated" ${st?.experimentalUnisolated ? "checked" : ""} />
           <div>
             <div class="ide-settings-toggle-title">Browser e desktop SEM isolamento (experimental_unisolated)</div>
-            <div class="dim">Desligado por padrão (falha fechada). Quando ligado, ações sem espaço isolado pedem confirmação fora de Full Acesso e nunca leem o cofre.</div>
+            <div class="dim">Desligado por padrão (falha fechada). Quando ligado, ações sem espaço isolado pedem confirmação fora de Acesso total e nunca leem o cofre.</div>
           </div>
         </label>
         ${st?.experimentalUnisolated ? `<div class="tc-error">${escapeHtml(st.experimentalWarning || "SEM isolamento: a sessão real recebe ações de browser/desktop.")}</div>` : ""}
@@ -301,7 +301,7 @@ function renderAgentHiveSectionHtml(): string {
         </div>
 
         <div style="border-top:1px solid var(--border-divider);padding-top:12px;display:flex;flex-direction:column;gap:8px">
-          <strong style="font-size:12.5px">Credenciais no Cofre do Sistema (${secrets.length})</strong>
+          <strong style="font-size:var(--fs-body)">Credenciais no Cofre do Sistema (${secrets.length})</strong>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <input id="ide-hive-secret-name" style="max-width:200px" placeholder="Nome lógico (ex.: github_ro)" value="${escapeHtml(residentState.secretNameDraft)}" />
             <input id="ide-hive-secret-val" type="password" style="flex:1;min-width:180px" placeholder="Valor do segredo (somente no cofre do SO)…" value="${escapeHtml(residentState.secretValueDraft)}" />
@@ -322,7 +322,7 @@ function renderAgentHiveSectionHtml(): string {
         <div style="border-top:1px solid var(--border-divider);padding-top:12px;display:flex;flex-direction:column;gap:8px">
           <div class="ide-settings-card-head">
             <div>
-              <strong style="font-size:12.5px">SOUL.md (Tom e Preferências Pessoais)</strong>
+              <strong style="font-size:var(--fs-body)">SOUL.md (Tom e Preferências Pessoais)</strong>
               <span class="dim"> · máx. 2 KiB</span>
             </div>
             <button type="button" class="mini primary" id="ide-hive-soul-save">${icons.save}<span>Salvar SOUL.md</span></button>
@@ -437,8 +437,8 @@ function renderGeneralSectionHtml(): string {
         <label class="ide-settings-toggle-row">
           <input type="checkbox" id="ide-gen-ghost" ${state.ghostTextEnabled ? "checked" : ""} />
           <div>
-            <div class="ide-settings-toggle-title">Ghost Text inline no editor</div>
-            <div class="dim">${escapeHtml(state.inlineAIStatus?.ghostReason || "Autocompletar inline aceito com Tab durante a edição de código.")}</div>
+            <div class="ide-settings-toggle-title">Sugestões da IA enquanto você digita</div>
+            <div class="dim">${escapeHtml(state.inlineAIStatus?.ghostReason || "A IA sugere a continuação do código; Tab aceita.")}</div>
           </div>
         </label>
 
@@ -523,7 +523,7 @@ export function renderIdeSettingsPageHtml(): string {
           <div class="ide-settings-card-head">
             <div>
               <h3>Limites, Cotas &amp; Política do Jev</h3>
-              <div class="dim">Controle pesos do roteador Jev, teto diário em USD por provedor, saúde do circuit breaker e metas locais de tokens.</div>
+              <div class="dim">Controle pesos do roteador Jev, teto diário em USD por provedor, situação de cada provedor e metas locais de tokens.</div>
             </div>
             <button type="button" class="mini" id="aiu-refresh" ${state.aiUsagePage.loading ? "disabled" : ""}>
               ${state.aiUsagePage.loading ? icons.spinner : icons.refresh}
@@ -726,9 +726,9 @@ export function bindIdeSettingsEvents(): void {
     if (!backend?.ResidentSetJevFailover) return;
     try {
       residentState.status = await backend.ResidentSetJevFailover(on);
-      toast(on ? "Failover automático via Jev ligado." : "Failover automático via Jev desligado.", "success");
+      toast(on ? "Troca automática de IA ligada." : "Troca automática de IA desligada.", "success");
     } catch (err: any) {
-      toastError("salvar failover Jev do Agent Hive", err);
+      toastError("salvar a troca automática de IA do Agent Hive", err);
       rerenderSelf();
     }
   });

@@ -21,6 +21,7 @@ import { countProblems, refreshLSPStatus } from "./lsp";
 import { disposeLanePTY, disposeWorkspaceTerminal, openProblemsPanel, renderTerminalDrawer, runTerminalCommand, toggleTerminal } from "./terminal";
 import { forgetProjectTabStates } from "./cm-editor";
 import { type PaneInput, dragPane, fitPanes, isNarrowWindow } from "./pane-layout";
+import { keepRowFocus, rowAttrs, setupRowNav } from "./row-nav";
 
 export function switchProjectTab(projectId: string) {
   if (projectId === state.activeProjectId) return;
@@ -113,20 +114,20 @@ export function renderProjectTabsBar() {
   saveActiveToProjectContext();
   const bar = document.getElementById("project-tabs-bar");
   if (!bar) return;
-  bar.innerHTML = `
+  keepRowFocus(() => { bar.innerHTML = `
     ${state.projectTabs.map((ctx) => {
       const isAct = ctx.id === state.activeProjectId;
       const isRunning = ctx.lanes.some((l) => l.running);
       const isDirty = ctx.editorTabs.some((t) => t.kind === "file" && t.dirty);
       const branch = ctx.project.branch || "sem git";
       return `
-        <div class="project-tab ${isAct ? "active" : ""}" data-proj-tab="${escapeHtml(ctx.id)}" title="${escapeHtml(ctx.project.name)} · ${escapeHtml(branch)} — ${escapeHtml(ctx.project.root)}">
+        <div class="project-tab ${isAct ? "active" : ""}" ${rowAttrs(ctx.id)} role="button" aria-current="${isAct}" data-proj-tab="${escapeHtml(ctx.id)}" title="${escapeHtml(ctx.project.name)} · ${escapeHtml(branch)} — ${escapeHtml(ctx.project.root)}">
           ${icons.folderOpen}
           <span>${escapeHtml(ctx.project.name)}</span>
           ${isRunning ? `<span class="proj-run-dot" title="Equipe executando em segundo plano neste projeto"></span>` : ""}
           ${isDirty ? `<span class="proj-dirty-dot" title="Arquivos com edições não salvas">${icons.dot}</span>` : ""}
           ${state.projectTabs.length > 1
-            ? `<span class="proj-close-x" data-close-proj="${escapeHtml(ctx.id)}" title="Fechar aba deste projeto">${icons.closeSmall}</span>`
+            ? `<span class="proj-close-x" data-close-proj="${escapeHtml(ctx.id)}" data-row-delete title="Fechar aba deste projeto (Delete)">${icons.closeSmall}</span>`
             : ""
           }
         </div>
@@ -136,7 +137,7 @@ export function renderProjectTabsBar() {
       ${state.projectLoading.active ? icons.spinner : icons.plus}
       <span>${state.projectLoading.active ? escapeHtml(state.projectLoading.label || "Abrindo…") : "Novo Projeto"}</span>
     </button>
-  `;
+  `; });
 
   bar.querySelectorAll("[data-proj-tab]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -175,7 +176,7 @@ export function mountShell() {
           <button type="button" class="brand-logo titlebar-interactive" id="btn-file-menu" title="Arquivo">${icons.brand}<span>HiveMind</span><span class="brand-suffix">IDE</span></button>
           <div class="dropdown-menu" id="file-menu-dropdown" style="display:none"></div>
         </div>
-        <div class="project-tabs-bar" id="project-tabs-bar"></div>
+        <div class="project-tabs-bar" id="project-tabs-bar" data-row-list="x" role="group" aria-label="Projetos abertos"></div>
         <button class="title-center-cmd titlebar-interactive" id="btn-quick-open" title="Buscar arquivos (Ctrl+P) ou Comandos (Ctrl+K)">
           ${icons.search}
           <span class="cmd-proj" id="title-cmd-proj">Buscar</span>
@@ -192,9 +193,9 @@ export function mountShell() {
       </div>
 
       <div class="team-strip" id="team-strip">
-        <button type="button" class="team-strip-label" id="team-strip-label" title="Abrir Equipe e modelos">Equipe · Auto (Triagem)</button>
+        <button type="button" class="team-strip-label" id="team-strip-label" title="Abrir Equipe e modelos">Equipe · Automático</button>
         <div class="pipeline-bar" id="pipeline-bar" aria-label="Trilha da equipe"></div>
-        <button type="button" class="team-strip-tok" id="status-tokens" title="Sessões e consumo de tokens">${icons.tokens}<span>0 tok</span></button>
+        <button type="button" class="team-strip-tok" id="status-tokens" title="Sessões e consumo de tokens">${icons.tokens}<span>0 tokens</span></button>
         <div class="spacer"></div>
         <button type="button" class="team-strip-action" id="btn-header-ai-usage" title="Cotas, tokens restantes e saúde dos provedores de IA" aria-label="Cotas e uso das IAs">${icons.aiUsage}<span>Cotas IA</span><span class="team-strip-quota-badge" id="header-quota-badge" hidden></span></button>
         <button type="button" class="team-strip-action" id="btn-header-swarm" title="Abrir Quadro Multiagente (Ctrl+Shift+A)">${icons.swarm}<span>Quadro</span></button>
@@ -234,7 +235,7 @@ export function mountShell() {
 
         <section class="center-area" id="center-area">
           <div class="center-stage" id="center-stage" hidden></div>
-          <div class="editor-tabs" id="editor-tabs"></div>
+          <div class="editor-tabs" id="editor-tabs" data-row-list="x" role="tablist" aria-label="Abas do editor"></div>
           <div class="editor-body-wrap" id="editor-body"></div>
           <div class="terminal-drawer hidden" id="terminal-drawer"></div>
         </section>
@@ -252,15 +253,15 @@ export function mountShell() {
         <span id="status-text">Pronto</span>
         <div class="spacer"></div>
         <div class="sistema-wrap">
-          <button type="button" class="status-chip" id="btn-sistema" aria-expanded="false" title="Provedor, Jira, ghost, revisão automática, LSP, mobile e hive">sistema ▴</button>
+          <button type="button" class="status-chip" id="btn-sistema" aria-expanded="false" title="Provedor, Jira, sugestões ao digitar, revisão automática, análise de código, celular e Agent Hive">sistema ▴</button>
           <div class="sistema-popover" id="sistema-popover" hidden>
             <button type="button" id="status-providers" class="dim plain-chip" title="Pool de Provedores e Contas LLM">provedor: …</button>
             <button type="button" id="status-jira" class="dim plain-chip" title="Abrir a área Jira">jira: …</button>
-            <button type="button" id="status-ghost" class="dim plain-chip" title="Ghost Text inline (Tab aceita)">ghost: …</button>
-            <button type="button" id="status-autoreview" class="dim plain-chip" title="Revisão Automática do Fluxo de PRs (Sem Merge)">auto-rev: off</button>
-            <button type="button" id="status-lsp" class="dim plain-chip" title="LSP gopls">lsp: …</button>
-            <button type="button" id="status-mobile" class="dim plain-chip" title="App Mobile">mobile: …</button>
-            <button type="button" id="status-resident" class="dim plain-chip" title="Agent Hive">hive: ocioso</button>
+            <button type="button" id="status-ghost" class="dim plain-chip" title="Sugestões da IA enquanto você digita (Tab aceita)">sugestões: …</button>
+            <button type="button" id="status-autoreview" class="dim plain-chip" title="Revisão Automática do Fluxo de PRs (Sem Merge)">revisão automática: desligada</button>
+            <button type="button" id="status-lsp" class="dim plain-chip" title="Análise de código Go (gopls)">análise de código: …</button>
+            <button type="button" id="status-mobile" class="dim plain-chip" title="App Mobile">celular: …</button>
+            <button type="button" id="status-resident" class="dim plain-chip" title="Agent Hive">agent hive: ocioso</button>
           </div>
         </div>
         <span id="status-env"></span>
@@ -613,6 +614,7 @@ export function bindStaticShellEvents() {
     resizePane("right", -dx);
   });
   setupNarrowWindow();
+  setupRowNav();
 
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === ",") {
@@ -785,10 +787,10 @@ export function renderBranchPopover() {
         }
       </div>
       <div style="display:flex;gap:5px;border-top:1px solid var(--border);padding-top:6px">
-        <input id="new-branch-input" placeholder="Nova branch (ex: feat/login)" value="${escapeHtml(state.branchPopover.newBranch)}" style="flex:1;padding:4px 7px;font-size:11.5px" />
+        <input id="new-branch-input" placeholder="Nova branch (ex: feat/login)" value="${escapeHtml(state.branchPopover.newBranch)}" style="flex:1;padding:4px 7px;font-size:var(--fs-meta)" />
         <button class="primary mini" id="btn-create-branch">Criar</button>
       </div>
-      <div id="branch-popover-err" style="color:var(--red);font-size:11px;margin-top:4px;display:none"></div>
+      <div id="branch-popover-err" style="color:var(--red);font-size:var(--fs-note);margin-top:4px;display:none"></div>
     </div>
   `;
 
@@ -971,9 +973,12 @@ function setupNarrowWindow() {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(apply);
   });
-  for (const id of ["center-area", "right-pane"]) {
-    document.getElementById(id)?.addEventListener("pointerdown", closeSidebarDrawer);
-  }
+  // Clique fora fecha a gaveta, também na barra de título, na faixa da equipe e
+  // na barra de status. O que ela mesma abre (menus e janelas) não é "fora".
+  document.addEventListener("pointerdown", (e) => {
+    const inside = (e.target as Element | null)?.closest?.("#left-dock, #modal-layer, #branch-popover-layer, #quick-open-layer");
+    if (!inside) closeSidebarDrawer();
+  }, true);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !e.defaultPrevented) closeSidebarDrawer();
   });
@@ -1227,20 +1232,20 @@ export function computeUnifiedProviderChip(): { text: string; color: string; tit
   }
   if (activeCount === 0) {
     return withQuotaNote({
-      text: "provedor: off",
+      text: "provedor: nenhum conectado",
       color: "var(--amber)",
       title: "Nenhum provedor conectado ainda — clique para configurar contas ou fazer varredura",
     });
   }
   if (configuredHealth.length > 0 && openCount === configuredHealth.length) {
     return withQuotaNote({
-      text: `provedor: ${openCount} pausa`,
+      text: `provedor: ${openCount} em pausa`,
       color: "var(--red)",
       title: `Todos os provedores estão em pausa/cooldown (${connectedNames.join(", ")}) — clique para abrir o Pool de Provedores`,
     });
   }
   if (openCount > 0 || halfCount > 0) {
-    const warn = openCount > 0 ? `${openCount} pausa` : `${halfCount} sonda`;
+    const warn = openCount > 0 ? `${openCount} em pausa` : `${halfCount} sonda`;
     return withQuotaNote({
       text: `provedor: ${activeCount} (${warn})`,
       color: "var(--amber)",
@@ -1285,8 +1290,8 @@ export function updateStatusBar() {
   if (tokEl) {
     const sessTok = lane?.sessionTotalTokens || 0;
     const projTok = Math.max(state.sessionsSummary.projectTotalTokens, sessTok);
-    tokEl.innerHTML = `${icons.tokens} <span>${formatTokens(sessTok)} tok</span>`;
-    tokEl.title = `Sessão atual: ${exactTokens(sessTok)} tok (Entrada: ${exactTokens(lane?.sessionInTokens)} / Saída: ${exactTokens(lane?.sessionOutTokens)}) | Projeto: ${exactTokens(projTok)} tok — Clique para ver histórico`;
+    tokEl.innerHTML = `${icons.tokens} <span>${formatTokens(sessTok)} tokens</span>`;
+    tokEl.title = `Sessão atual: ${exactTokens(sessTok)} tokens (Entrada: ${exactTokens(lane?.sessionInTokens)} / Saída: ${exactTokens(lane?.sessionOutTokens)}) | Projeto: ${exactTokens(projTok)} tokens — Clique para ver histórico`;
   }
 
   const jiraEl = document.getElementById("status-jira");
@@ -1303,11 +1308,11 @@ export function updateStatusBar() {
       jiraEl.style.color = "var(--green)";
       jiraEl.title = `${j.detail}${j.defaultProject ? ` · Projeto padrão: ${j.defaultProject}` : ""} — clique para gerenciar perfis Jira`;
     } else if (j.matchMode === "isolated_none") {
-      jiraEl.textContent = j.detectedOrg ? `jira: sem (${j.detectedOrg})` : "jira: off";
+      jiraEl.textContent = j.detectedOrg ? `jira: nenhum (${j.detectedOrg})` : "jira: desconectado";
       jiraEl.style.color = "var(--text-dim)";
       jiraEl.title = `${j.detail || "Sem Jira para esta org"} — clique para vincular`;
     } else {
-      jiraEl.textContent = "jira: off";
+      jiraEl.textContent = "jira: desconectado";
       jiraEl.style.color = "var(--text-dim)";
       jiraEl.title = `${j.detail || "Desconectado"} — clique para conectar ao Jira Cloud`;
     }
@@ -1317,16 +1322,16 @@ export function updateStatusBar() {
     const st = state.inlineAIStatus;
     const accSuffix = state.ghostTextAccepted > 0 ? ` (${state.ghostTextAccepted})` : "";
     if (!state.ghostTextEnabled) {
-      ghostEl.textContent = `ghost: off${accSuffix}`;
+      ghostEl.textContent = `sugestões: desligadas${accSuffix}`;
       ghostEl.style.color = "var(--text-dim)";
     } else if (st && st.ghostAvailable) {
-      ghostEl.textContent = `ghost: on${accSuffix}`;
+      ghostEl.textContent = `sugestões: ligadas${accSuffix}`;
       ghostEl.style.color = "var(--green)";
     } else if (st && !st.ghostAvailable) {
-      ghostEl.textContent = "ghost: sem http";
+      ghostEl.textContent = "sugestões: indisponíveis";
       ghostEl.style.color = "var(--text-dim)";
     } else {
-      ghostEl.textContent = "ghost: …";
+      ghostEl.textContent = "sugestões: …";
       ghostEl.style.color = "";
     }
     ghostEl.title = ghostButtonTitle();
@@ -1335,19 +1340,19 @@ export function updateStatusBar() {
   if (arEl) {
     const ar = state.autoReview;
     if (!ar || !ar.enabled) {
-      arEl.textContent = "auto-rev: off";
+      arEl.textContent = "revisão automática: desligada";
       arEl.style.color = "var(--text-dim)";
       arEl.title = "Revisão Automática do Fluxo desligada (clique para abrir Git → Fluxo)";
     } else if (ar.state === "reviewing" && ar.activePr) {
-      arEl.textContent = `auto-rev: #${ar.activePr}`;
+      arEl.textContent = `revisão automática: #${ar.activePr}`;
       arEl.style.color = "#6ea8fe";
       arEl.title = `Revisando PR #${ar.activePr} automaticamente (Sem Merge) — clique para ver o Fluxo`;
     } else if (ar.state === "paused_limit" || ar.state === "error") {
-      arEl.textContent = "auto-rev: pausa";
+      arEl.textContent = "revisão automática: em pausa";
       arEl.style.color = "var(--amber)";
       arEl.title = ar.lastError || "Revisão Automática pausada";
     } else {
-      arEl.textContent = `auto-rev: on${ar.queueCount > 0 ? ` (${ar.queueCount})` : ""}`;
+      arEl.textContent = `revisão automática: ligada${ar.queueCount > 0 ? ` (${ar.queueCount})` : ""}`;
       arEl.style.color = "var(--green)";
       arEl.title = `Revisão Automática ativa (Sem Merge) · ${ar.reviewedLastHour}/h — clique para abrir Git → Fluxo`;
     }
@@ -1356,18 +1361,18 @@ export function updateStatusBar() {
   if (lspEl) {
     const ls = state.lspStatus;
     if (!ls) {
-      lspEl.textContent = "lsp: …";
+      lspEl.textContent = "análise de código: …";
       lspEl.style.color = "var(--text-dim)";
     } else if (ls.running) {
-      lspEl.textContent = `lsp: ${ls.server}`;
+      lspEl.textContent = `análise de código: ligada`;
       lspEl.style.color = "var(--green)";
       lspEl.title = `${ls.server} ativo (${ls.root || ""}) — F12/Ctrl+Clique: definição, hover e diagnósticos`;
     } else if (ls.available) {
-      lspEl.textContent = `lsp: pronto`;
+      lspEl.textContent = `análise de código: pronta`;
       lspEl.style.color = "var(--text-dim)";
       lspEl.title = `${ls.server} disponível (${ls.binary || ""}) — inicia automaticamente ao abrir um arquivo .go`;
     } else {
-      lspEl.textContent = "lsp: off";
+      lspEl.textContent = "análise de código: desligada";
       lspEl.style.color = "var(--text-dim)";
       lspEl.title = ls.error || "gopls não encontrado no PATH";
     }
@@ -1379,26 +1384,26 @@ export function updateStatusBar() {
     const lan = !!mb?.running;
     const relayOnline = !!relay?.online;
     if (!mb && !relay) {
-      mbEl.textContent = "mobile: …";
+      mbEl.textContent = "celular: …";
       mbEl.style.color = "var(--text-dim)";
     } else if (lan && relayOnline) {
-      mbEl.textContent = "mobile: on+relay";
+      mbEl.textContent = "celular: ligado (rede local e internet)";
       mbEl.style.color = "var(--green)";
       mbEl.title = `LAN na porta ${mb?.port} e relay online (${relay?.deviceName || "IDE"})`;
     } else if (relayOnline) {
-      mbEl.textContent = "mobile: relay";
+      mbEl.textContent = "celular: ligado (internet)";
       mbEl.style.color = "var(--green)";
       mbEl.title = "Acesso remoto pelo relay — o celular alcança esta IDE de qualquer rede";
     } else if (relay?.enabled) {
-      mbEl.textContent = "mobile: relay…";
+      mbEl.textContent = "celular: reconectando…";
       mbEl.style.color = "var(--amber)";
       mbEl.title = relay.lastError || "Relay ligado, reconectando";
     } else if (lan) {
-      mbEl.textContent = `mobile: on${mb.urls?.length ? ` (${mb.urls.length})` : ""}`;
+      mbEl.textContent = `celular: ligado${mb.urls?.length ? ` (${mb.urls.length})` : ""}`;
       mbEl.style.color = "var(--green)";
       mbEl.title = `App Mobile ativo na porta ${mb.port} — clique para abrir o QR de pareamento`;
     } else {
-      mbEl.textContent = "mobile: off";
+      mbEl.textContent = "celular: desligado";
       mbEl.style.color = "var(--text-dim)";
       mbEl.title = "App Mobile desligado — clique para ligar a LAN ou o relay";
     }

@@ -5,13 +5,14 @@ import { rebuildChatMessagesFull, renderComposerModeBar, renderTokenBar, schedul
 import { autoResizeTextarea } from "./chat-timeline";
 import { openDiffInEditor, openFileInEditor, promptDiscardChanges, reloadCleanOpenTabs, renderEditorBody, renderEditorTabs } from "./editor";
 import { bindConflictResolutionEvents, refreshConflictedFiles, renderConflictsSectionHtml } from "./git-history";
-import { bindTreeRowClicks, renderExplorerTreeHtml, renderLeftSidebar } from "./explorer";
+import { redrawExplorerTree, renderLeftSidebar } from "./explorer";
 import { activeLane, applyLaneLabel, createLane, renderLaneBarOnly, renderPipelineBar } from "./lanes";
 import { openGitHubModal, openJiraModal } from "./modals";
 import { renderGuard } from "./render-guard";
 import { syncChatExpandLayout, syncLayoutVisibility, toggleBranchPopover, updateHeaderAndStatusBar, updateStatusBar } from "./shell";
 import { api, askConfirm, beginBusyOp, endBusyOp, normalizePathKey, setRunMode, setStatus, state, toast, toastError } from "./state";
 import { bindWorktreesTabEvents, refreshWorktreesPanel, renderWorktreesTabHtml } from "./worktrees";
+import { rowAttrs } from "./row-nav";
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -391,11 +392,7 @@ async function refreshDiffsOnce(targetKey: string) {
       // que o usuário está digitando (W4-06).
       renderGuard.guardedRender("left-sidebar", renderLeftSidebar);
     } else if (state.sidebarView === "explorer" && state.showLeftSidebar) {
-      const treeBody = document.getElementById("explorer-tree-body");
-      if (treeBody) {
-        treeBody.innerHTML = renderExplorerTreeHtml();
-        bindTreeRowClicks();
-      }
+      redrawExplorerTree();
     }
   } catch (err) {
     if (!state.project || normalizePathKey(state.project.root) !== targetKey) return;
@@ -582,7 +579,7 @@ export function renderScmFileRowHtml(d: FileDiff, repoRoot = "", repoRelPath = "
   const stCls = st === "U" ? "untracked" : st === "A" ? "added" : st === "D" ? "deleted" : st === "R" ? "renamed" : "modified";
   const workspaceRelPath = repoRelPath ? `${repoRelPath}/${d.path}` : d.path;
   return `
-    <div class="scm-file-row ${state.activeEditorPath === "diff:" + workspaceRelPath ? "active" : ""}" data-open-diff="${escapeHtml(d.path)}" data-repo-root="${escapeHtml(repoRoot)}" data-repo-rel="${escapeHtml(repoRelPath)}" title="${escapeHtml(workspaceRelPath)} (+${d.added} -${d.removed})">
+    <div class="scm-file-row ${state.activeEditorPath === "diff:" + workspaceRelPath ? "active" : ""}" ${rowAttrs(`${d.staged ? "staged" : "work"}:${d.path}`)} role="treeitem" aria-level="1" aria-label="${escapeHtml(d.path)}" data-open-diff="${escapeHtml(d.path)}" data-repo-root="${escapeHtml(repoRoot)}" data-repo-rel="${escapeHtml(repoRelPath)}" title="${escapeHtml(workspaceRelPath)} (+${d.added} -${d.removed})">
       <span class="scm-file-icon">${fileBadge(fileName)}</span>
       <span class="scm-file-name">${escapeHtml(fileName)}</span>
       ${dirPath ? `<span class="scm-file-dir">${escapeHtml(dirPath)}</span>` : `<span class="scm-file-dir"></span>`}
@@ -611,7 +608,7 @@ export function renderGitGraphSectionHtml(): string {
       <div class="scm-section-head">
         <button type="button" class="scm-collapse-btn" id="btn-toggle-graph">
           ${g.collapsed ? icons.chevronRight : icons.chevronDown}
-          <span>Graph</span>
+          <span>Commits</span>
         </button>
         ${showRepoBadge ? `<span class="scm-graph-repo-pill" title="${escapeHtml(activeRepo!.relPath || activeRepo!.name)}">${escapeHtml(activeRepo!.name)}</span>` : ""}
         <div class="spacer"></div>
@@ -622,16 +619,16 @@ export function renderGitGraphSectionHtml(): string {
         <button type="button" class="icon-btn ${state.gitOp.running && state.gitOp.action === "fetch" ? "is-busy" : ""}" data-git-action="fetch" title="Fetch (buscar atualizações)" ${state.gitOp.running ? "disabled" : ""}>${state.gitOp.running && state.gitOp.action === "fetch" ? icons.spinner : icons.arrowDown}</button>
         <button type="button" class="icon-btn ${state.gitOp.running && state.gitOp.action === "pull" ? "is-busy" : ""}" data-git-action="pull" title="Pull (baixar commits)" ${state.gitOp.running ? "disabled" : ""}>${state.gitOp.running && state.gitOp.action === "pull" ? icons.spinner : icons.download}</button>
         <button type="button" class="icon-btn ${state.gitOp.running && state.gitOp.action === "push" ? "is-busy" : ""}" data-git-action="push" title="Push (enviar commits)" ${state.gitOp.running ? "disabled" : ""}>${state.gitOp.running && state.gitOp.action === "push" ? icons.spinner : icons.arrowUp}</button>
-        <button type="button" class="icon-btn ${g.loading ? "is-spinning" : ""}" id="btn-refresh-graph" title="Atualizar Graph" ${g.loading ? "disabled" : ""}>${icons.refresh}</button>
+        <button type="button" class="icon-btn ${g.loading ? "is-spinning" : ""}" id="btn-refresh-graph" title="Atualizar commits" ${g.loading ? "disabled" : ""}>${icons.refresh}</button>
       </div>
       ${g.collapsed ? "" : `
-        <div class="scm-graph-list" id="scm-graph-list">
+        <div class="scm-graph-list" id="scm-graph-list" data-row-list="y" role="tree" aria-label="Histórico de commits">
           ${g.loading && !g.loadedOnce
             ? renderSkeletonRowsHtml(5, "Carregando histórico…")
             : g.commits.length === 0
               ? `<div class="dim" style="padding:8px 10px">Nenhum commit neste repositório ainda.</div>`
               : g.commits.map((c, i) => `
-                <div class="scm-graph-row ${state.activeEditorPath === "commit:" + c.hash ? "active" : ""}" data-open-commit="${escapeHtml(c.hash)}" data-repo-root="${escapeHtml(targetRepoRoot)}" title="${escapeHtml(c.short)} · ${escapeHtml(c.author)} · ${escapeHtml(c.date)}&#10;${escapeHtml(c.subject)}">
+                <div class="scm-graph-row ${state.activeEditorPath === "commit:" + c.hash ? "active" : ""}" ${rowAttrs(c.hash)} role="treeitem" aria-level="1" aria-label="${escapeHtml(c.subject)}" data-open-commit="${escapeHtml(c.hash)}" data-repo-root="${escapeHtml(targetRepoRoot)}" title="${escapeHtml(c.short)} · ${escapeHtml(c.author)} · ${escapeHtml(c.date)}&#10;${escapeHtml(c.subject)}">
                   ${rowSvgs[i] || ""}
                   <span class="scm-graph-subject ${c.refs?.some((r) => r.includes("HEAD")) ? "is-head" : ""}">${escapeHtml(c.subject)}</span>
                   <span class="scm-graph-refs">${renderGraphRefPillsHtml(c.refs)}</span>
@@ -791,7 +788,7 @@ export function renderPrCardHtml(pr: ProjectPullRequest, idx: number, opts?: { s
         ${pr.isDraft ? `<span class="pr-draft-pill">DRAFT</span>` : ""}
         ${respPill}
         ${decisionPill}
-        ${pr.author ? `<span class="dim" style="font-size:10.5px">@${escapeHtml(pr.author)}</span>` : ""}
+        ${pr.author ? `<span class="dim" style="font-size:var(--fs-tag)">@${escapeHtml(pr.author)}</span>` : ""}
         ${whenLabel ? `<span class="pr-card-time" title="Última atividade">${escapeHtml(whenLabel)}</span>` : ""}
       </div>
       <div class="pr-card-title">${escapeHtml(pr.title)}</div>
@@ -833,7 +830,7 @@ export function renderIssueCardHtml(iss: ProjectIssue, idx: number): string {
           ${hasSubtasks ? `<span class="flow-pill parent-count-pill" title="${subDone} concluída(s) · ${subPending} sem fazer · total de ${subTotal} subtasks">${subTotal} subtask${subTotal === 1 ? "" : "s"}</span>` : ""}
           ${isGH && iss.isMine ? `<span class="flow-pill mine">Minha</span>` : ""}
         </div>
-        ${iss.status ? `<span class="dim" style="font-size:10.5px">${escapeHtml(iss.status)}</span>` : ""}
+        ${iss.status ? `<span class="dim" style="font-size:var(--fs-tag)">${escapeHtml(iss.status)}</span>` : ""}
       </div>
       ${hasParent ? `
         <div class="issue-parent-banner" title="Task Pai: ${escapeHtml(iss.parentKey!)}${iss.parentTitle ? " — " + escapeHtml(iss.parentTitle) : ""}">
@@ -978,13 +975,13 @@ export function renderAutoReviewCardHtml(st: AutoReviewStatus | null): string {
         </div>
         ${history.length > 0 ? `
           <div class="autoreview-history">
-            <div class="dim" style="font-size:10px;margin-bottom:3px">Últimas revisões automáticas</div>
+            <div class="dim" style="font-size:var(--fs-tag);margin-bottom:3px">Últimas revisões automáticas</div>
             ${history.map((h) => `
               <div class="autoreview-hist-row" title="${escapeHtml(h.error || h.summary || h.title)}">
                 <span class="tok-pill">#${h.prNumber}</span>
                 <span class="autoreview-hist-status ${escapeHtml(h.status)}">${h.status === "reviewed" ? "ok" : h.status === "canceled" ? "parado" : "erro"}</span>
                 <span class="autoreview-hist-title">${escapeHtml(h.title)}</span>
-                ${h.tokens ? `<span class="dim" style="font-family:var(--mono);font-size:10px">${formatTokens(h.tokens)}</span>` : ""}
+                ${h.tokens ? `<span class="dim" style="font-family:var(--mono);font-size:var(--fs-tag)">${formatTokens(h.tokens)}</span>` : ""}
               </div>
             `).join("")}
           </div>
@@ -1025,6 +1022,7 @@ function renderRepoFileGroupsHtml(repo: WorkspaceGitRepo): string {
   const stagedDiffs = diffs.filter((d) => d.staged);
   const unstagedDiffs = diffs.filter((d) => !d.staged);
   return `
+    <div id="scm-files-${escapeHtml(repo.relPath || "root")}" data-row-list="y" role="tree" aria-label="Arquivos alterados">
     ${stagedDiffs.length > 0 ? `
       <div class="scm-group-label">Preparadas (Staged) · ${stagedDiffs.length}</div>
       ${stagedDiffs.map((d) => renderScmFileRowHtml(d, repo.root, repo.relPath)).join("")}
@@ -1033,6 +1031,7 @@ function renderRepoFileGroupsHtml(repo: WorkspaceGitRepo): string {
       ${stagedDiffs.length > 0 ? `<div class="scm-group-label">Alterações · ${unstagedDiffs.length}</div>` : ""}
       ${unstagedDiffs.map((d) => renderScmFileRowHtml(d, repo.root, repo.relPath)).join("")}
     ` : ""}
+    </div>
   `;
 }
 
@@ -1059,7 +1058,7 @@ function renderMultiRepoChangesHtml(repos: WorkspaceGitRepo[], activeRepo: Works
             const relHint = repo.relPath && repo.relPath !== repo.name ? repo.relPath : "";
             return `
               <div class="scm-repo-card ${isSelected ? "is-active" : ""}" data-repo-card="${escapeHtml(repo.root)}">
-                <div class="scm-repo-head" data-select-repo="${escapeHtml(repo.root)}" title="Selecionar ${escapeHtml(repo.name)} (${escapeHtml(repo.branch)}) para visualizar o Graph">
+                <div class="scm-repo-head" data-select-repo="${escapeHtml(repo.root)}" title="Selecionar ${escapeHtml(repo.name)} (${escapeHtml(repo.branch)}) para ver os commits">
                   <button type="button" class="scm-repo-toggle" data-toggle-repo="${escapeHtml(repo.root)}" title="${isCollapsed ? "Expandir" : "Recolher"}">
                     ${isCollapsed ? icons.chevronRight : icons.chevronDown}
                   </button>
@@ -1282,7 +1281,7 @@ export function renderGitSidebarHtml(proj: ProjectInfo | null): string {
       <div class="git-center-board">
       <div class="git-section" id="git-prs-section">
         <div class="git-section-head">
-          <button type="button" class="scm-collapse-btn" id="btn-toggle-prs-section" style="padding:0;text-transform:none;letter-spacing:0;font-size:11px">
+          <button type="button" class="scm-collapse-btn" id="btn-toggle-prs-section" style="padding:0;text-transform:none;letter-spacing:0;font-size:var(--fs-note)">
             ${state.prsCollapsed ? icons.chevronRight : icons.chevronDown}
             <span>Pull Requests (${state.prs.list.length})</span>
           </button>
@@ -1341,13 +1340,13 @@ export function renderGitSidebarHtml(proj: ProjectInfo | null): string {
             : (savedJiraProj || detectedJiraKeys[0] || "");
           return `
             <div class="git-section-head" style="gap:6px;flex-wrap:wrap">
-              <button type="button" class="scm-collapse-btn" id="btn-toggle-issues-section" style="padding:0;text-transform:none;letter-spacing:0;font-size:11px">
+              <button type="button" class="scm-collapse-btn" id="btn-toggle-issues-section" style="padding:0;text-transform:none;letter-spacing:0;font-size:var(--fs-note)">
                 ${state.issuesCollapsed ? icons.chevronRight : icons.chevronDown}
                 <span>Minhas tasks & issues (${countLabel})</span>
               </button>
               ${jiraTaskCount > 0 ? `<button type="button" class="mini" id="btn-open-jira-area">Jira (${jiraTaskCount})</button>` : `<button type="button" class="mini ghost" id="btn-open-jira-area">Área Jira</button>`}
               ${state.jiraStatus?.connected && state.jiraProjects.length > 0 ? `
-                <select id="git-quick-jira-project" title="Projeto Jira vinculado a este repositório" style="font-size:10.5px;padding:2px 6px;max-width:148px;height:22px">
+                <select id="git-quick-jira-project" title="Projeto Jira vinculado a este repositório" style="font-size:var(--fs-tag);padding:2px 6px;max-width:148px;height:22px">
                   <option value="" ${!activeJiraProj ? "selected" : ""}>Auto (pelo repo)</option>
                   <option value="NONE" ${activeJiraProj === "NONE" ? "selected" : ""}>Sem Jira neste repo</option>
                   ${state.jiraProjects.map((p) => `<option value="${escapeHtml(p.key)}" ${p.key.toUpperCase() === activeJiraProj ? "selected" : ""}>Jira: ${escapeHtml(p.key)} — ${escapeHtml(p.name)}</option>`).join("")}
@@ -1360,7 +1359,7 @@ export function renderGitSidebarHtml(proj: ProjectInfo | null): string {
             ${state.issuesCollapsed ? "" : `
               ${allIssues.length > 0 ? `
                 <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px">
-                  <input id="issues-filter-input" value="${escapeHtml(state.issuesFilterQuery)}" placeholder="Filtrar por chave ou título…" style="width:100%;font-size:11.5px;padding:4px 8px" />
+                  <input id="issues-filter-input" value="${escapeHtml(state.issuesFilterQuery)}" placeholder="Filtrar por chave ou título…" style="width:100%;font-size:var(--fs-meta);padding:4px 8px" />
                   ${hasBothSources ? `
                     <div style="display:flex;gap:4px;flex-wrap:wrap">
                       <button type="button" class="mini ${activeSource === "" ? "primary" : "ghost"}" data-issue-source="">Todas (${allIssues.length})</button>
@@ -1446,7 +1445,7 @@ export function renderGitSidebarHtml(proj: ProjectInfo | null): string {
 
       <div class="git-section">
         <div class="git-section-head">
-          <button type="button" class="scm-collapse-btn" id="btn-toggle-flow-responded" style="padding:0;text-transform:none;letter-spacing:0;font-size:12px">
+          <button type="button" class="scm-collapse-btn" id="btn-toggle-flow-responded" style="padding:0;text-transform:none;letter-spacing:0;font-size:var(--fs-label)">
             <span>Aguardando / Respondidos (${respondedPrs.length})</span>
           </button>
           <span class="dim">aguardando revisor · comentado</span>
@@ -1468,7 +1467,7 @@ export function renderGitSidebarHtml(proj: ProjectInfo | null): string {
 
   return `
     <div class="sidebar-header scm-header">
-      <span class="eyebrow">Controle de Código</span>
+      <span class="eyebrow">Git</span>
       <div class="spacer"></div>
       ${hasGit ? `
         <button type="button" class="icon-btn ${state.commitRunning ? "is-busy" : ""}" id="btn-header-commit" title="Commitar alterações (${escapeHtml(activeRepo?.name || proj?.name || "")})" ${activeHasDiffs && !state.commitRunning && !state.gitOp.running ? "" : "disabled"}>${state.commitRunning ? icons.spinner : icons.check}</button>
@@ -1540,7 +1539,7 @@ export async function loadGitGraph() {
   beginBusyOp("git-graph", "Carregando histórico Git…");
   if (state.sidebarView === "git") renderGuard.guardedRender("left-sidebar", renderLeftSidebar);
   try {
-    const commits = (await withTimeout(backend.ListGitGraph(targetRoot, 60, allBranches), 20000, "carregar o Graph de commits")) || [];
+    const commits = (await withTimeout(backend.ListGitGraph(targetRoot, 60, allBranches), 20000, "carregar o histórico de commits")) || [];
     const currentRepoKey = normalizePathKey(state.activeGitRepoRoot || state.project?.root || "");
     if (!state.project || normalizePathKey(state.project.root) !== projectKey || currentRepoKey !== targetKey) {
       return;
@@ -1550,7 +1549,7 @@ export async function loadGitGraph() {
   } catch (err: any) {
     const currentRepoKey = normalizePathKey(state.activeGitRepoRoot || state.project?.root || "");
     if (state.project && normalizePathKey(state.project.root) === projectKey && currentRepoKey === targetKey) {
-      toastError("carregar o Graph de commits", err);
+      toastError("carregar o histórico de commits", err);
     }
   } finally {
     targetGraph.loading = false;

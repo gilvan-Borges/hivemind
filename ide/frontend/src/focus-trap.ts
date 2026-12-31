@@ -56,14 +56,12 @@ export interface FocusTrapHandle {
  * dialog, cycles Tab/Shift+Tab inside it, invokes `onEscape` for dismissible
  * dialogs and restores the previous focus on release().
  */
-export function trapFocusIn(layer: HTMLElement, opts: { onEscape?: () => void } = {}): FocusTrapHandle {
+export function trapFocusIn(layer: HTMLElement, opts: { onEscape?: () => void; returnTo?: HTMLElement | null } = {}): FocusTrapHandle {
   if (!layer) {
     return { release: () => {} };
   }
-  const previous =
-    typeof document !== "undefined" && document.activeElement && layer.contains(document.activeElement)
-      ? null
-      : (document.activeElement as HTMLElement | null);
+  const opener = opts.returnTo ?? (document.activeElement as HTMLElement | null);
+  const previous = opener && layer.contains(opener) ? null : opener;
 
   const candidates = () => collectFocusables(layer);
   // Only move focus when nothing inside the modal already owns it: several

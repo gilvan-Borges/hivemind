@@ -11,7 +11,7 @@ import (
 
 // ExperimentalUnisolatedWarning is the fixed sentence shown in the IDE and in
 // the approval card. The isolated space still does not exist.
-const ExperimentalUnisolatedWarning = "SEM isolamento: browser e desktop rodam na sessão real deste computador. Não há espaço separado, o cofre não é consultado e, fora de Full Acesso, cada ação pede confirmação."
+const ExperimentalUnisolatedWarning = "SEM isolamento: browser e desktop rodam na sessão real deste computador. Não há espaço separado, o cofre não é consultado e, fora de Acesso total, cada ação pede confirmação."
 
 // IsolatedBrowserAvailable reports whether a browser can run outside the user
 // profile, with filtered egress, inside the OS sandbox. Exec isolation is not
@@ -57,7 +57,7 @@ func isHostSurfaceTool(name string) bool {
 
 // decideExperimentalSurface is the only path that lets browser and desktop run.
 // The flag is off unless the caller already checked ExperimentalUnisolated.
-// Full Acesso skips the card; every other mode asks. Vault arguments never pass.
+// Acesso total skips the card; every other mode asks. Vault arguments never pass.
 func decideExperimentalSurface(call Call, fullAccess bool) Decision {
 	name := strings.ToLower(strings.TrimSpace(call.Name))
 	if !isHostSurfaceTool(name) {

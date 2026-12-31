@@ -36,7 +36,7 @@ describe("escapeHtml", () => {
 
 describe("runModeLabel", () => {
   it("conhece os modos base", () => {
-    expect(runModeLabel("auto")).toContain("Triagem");
+    expect(runModeLabel("auto")).toBe("Automático");
     expect(runModeLabel("direct")).toContain("Direto");
     expect(runModeLabel("squad")).toContain("Squad");
   });
@@ -46,10 +46,10 @@ describe("runModeLabel", () => {
     expect(runModeLabel("plan:sdd-jira")).toBe("SDD · Backlog Jira");
   });
 
-  it("modo desconhecido volta ao rótulo de triagem", () => {
+  it("modo desconhecido volta ao automático", () => {
     // O branch default do switch é inacessível pelo tipo: o teste valida o
     // comportamento defensivo em runtime.
-    expect(runModeLabel("modo-inexistente" as unknown as RunMode)).toContain("Triagem");
+    expect(runModeLabel("modo-inexistente" as unknown as RunMode)).toBe("Automático");
   });
 });
 
@@ -233,7 +233,7 @@ describe("shouldExpandChat", () => {
 
 describe("runModeLabel", () => {
   it("inclui modo race", () => {
-    expect(runModeLabel("race")).toBe("Race (Candidatos)");
+    expect(runModeLabel("race")).toBe("Race (disputa)");
   });
 });
 

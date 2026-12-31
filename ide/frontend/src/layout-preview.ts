@@ -58,7 +58,7 @@ function seed() {
             { name: "chefe", role: "architect", provider: "cursor", model: "composer" },
             { name: "dev", role: "developer", provider: "cursor", model: "composer" },
             { name: "qa", role: "qa", provider: "cursor", model: "composer" },
-            { name: "fecho", role: "Fecho", provider: "cursor", model: "composer" },
+            { name: "entrega", role: "Entrega", provider: "cursor", model: "composer" },
           ],
         },
       ],

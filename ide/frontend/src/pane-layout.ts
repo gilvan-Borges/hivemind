@@ -1,13 +1,16 @@
 // Largura dos painéis: o editor tem prioridade e os lados cedem na proporção da
 // folga de cada um. Funções puras; quem mexe no DOM é o shell.
 
-/** Abaixo disso a barra lateral abre por cima do editor, em vez de dividir a linha. */
-export const NARROW_WINDOW_PX = 1060;
+/**
+ * Abaixo disso a barra lateral abre por cima do editor, em vez de dividir a linha.
+ * É onde os três painéis deixam de caber com o editor em CENTER_COMFORT.
+ */
+export const NARROW_WINDOW_PX = 1168;
 
 const WORKBENCH_PADDING = 24;
 /** Divisória (6 px) e o respiro de cada lado dela (8 px). */
 const SEPARATOR = 22;
-const LEFT_MIN = 240;
+const LEFT_MIN = 230;
 const RIGHT_MIN = 310;
 const RIGHT_MIN_NARROW = 260;
 const LEFT_MAX = 560;

@@ -103,5 +103,26 @@ for (const [fg, bg, min] of contrastPairs) {
   }
 }
 
+// Piso de leitura: nada na interface abaixo de --fs-tag (constituição D3; spec 022).
+const srcDir = path.dirname(stylesPath);
+const minFont = Number.parseFloat(tokens.get("--fs-tag") ?? "");
+if (!(minFont >= 11.5)) {
+  console.error(`ERRO: --fs-tag deve existir e ter pelo menos 11.5px (atual: ${tokens.get("--fs-tag")})`);
+  failed = true;
+}
+for (const file of fs.readdirSync(srcDir, { recursive: true })) {
+  if (!/\.(css|ts)$/.test(file) || file.endsWith(".test.ts")) continue;
+  const lines = fs.readFileSync(path.join(srcDir, file), "utf8").split(/\r?\n/);
+  lines.forEach((line, i) => {
+    for (const m of line.matchAll(/font-size:\s*([\d.]+)px|fontSize:\s*"?([\d.]+)/g)) {
+      const px = Number(m[1] ?? m[2]);
+      if (px < minFont) {
+        console.error(`ERRO: letra de ${px}px em src/${file}:${i + 1} (mínimo ${minFont}px)`);
+        failed = true;
+      }
+    }
+  });
+}
+
 if (failed) process.exit(1);
-console.log(`check-design-tokens OK: ${requiredTokens.length} tokens presentes, ${contrastPairs.length} pares WCAG >= 4.5:1 verificados.`);
+console.log(`check-design-tokens OK: ${requiredTokens.length} tokens presentes, ${contrastPairs.length} pares WCAG >= 4.5:1 verificados, letra mínima ${minFont}px.`);

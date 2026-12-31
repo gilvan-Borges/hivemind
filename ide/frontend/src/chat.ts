@@ -7,7 +7,7 @@ import { createRequestSequencer } from "./request-seq";
 import { RUN_ERROR_ACTION_LABEL, describeRunError, type RunErrorAction } from "./run-errors";
 import { formatPlanAnnotationsFeedback, splitPlanBlocks, type PlanAnnotation } from "./plan-annotator";
 import type { ChatMessage, PermissionMode, RunMode, TeamLane } from "./types";
-import { MAX_DRAFT_IMAGES, chipForAgent, cursorToolPhrase, escapeHtml, exactTokens, formatMicroUsd, formatTokens, imageSlotsAvailable, modelChipHtml, permissionModeLabel, roleHeading, roleLabelPt, runModeLabel, safeImageSrc, splitAssistantBlocks } from "./utils";
+import { MAX_DRAFT_IMAGES, PERMISSION_MODES, chipForAgent, cursorToolPhrase, escapeHtml, exactTokens, formatMicroUsd, formatTokens, imageSlotsAvailable, modelChipHtml, permissionModeLabel, roleHeading, roleLabelPt, runModeLabel, safeImageSrc, splitAssistantBlocks } from "./utils";
 import { refreshSessions } from "./boot";
 import { bindDesignModeEvents, formatDesignModeContext, loadDesignModePages, renderDesignModeChipHtml, renderDesignModePopoverHtml } from "./design-mode";
 import { openDiffInEditor, openFileInEditor, promptDiscardChanges, reloadCleanOpenTabs } from "./editor";
@@ -165,7 +165,7 @@ export function renderRightPane() {
   const laneIsPty = lane?.viewMode === "pty";
   right.innerHTML = `
     <div class="chat-top">
-      <div class="lane-bar" id="lane-bar"></div>
+      <div class="lane-bar" id="lane-bar" data-row-list="x" role="tablist" aria-label="Conversas"></div>
       <div class="chat-run-timer-slot" id="chat-run-timer-slot">${renderChatRunTimerHtml(lane)}</div>
       <button type="button" class="icon-btn chat-add-lane-btn" id="btn-add-lane-inline" title="Abrir conversa paralela" aria-label="Abrir conversa paralela">${icons.plus}</button>
       <div class="chat-actions">
@@ -189,11 +189,11 @@ export function renderRightPane() {
       <div class="composer-box">
         <div id="composer-design-chip">${renderDesignModeChipHtml()}</div>
         <div class="composer-images" id="composer-images" style="display:none"></div>
-        <textarea id="chat-input" rows="2" placeholder="Descreva o que construir ou resolver… (@arquivo · Ctrl+V print · /ajuda)"></textarea>
+        <textarea id="chat-input" rows="2" placeholder="Descreva a tarefa… (@arquivo · Ctrl+V cola imagem · /ajuda)"></textarea>
         <div class="composer-footer">
           <div class="composer-tools ${state.composerToolsOpen ? "open" : ""}">
             <button type="button" class="composer-tools-trigger" id="btn-composer-tools" aria-expanded="${state.composerToolsOpen ? "true" : "false"}" title="Modo, permissão, Jira e anexos">
-              <span id="composer-tools-label">Auto · Governado</span>
+              <span id="composer-tools-label">Auto · Com aprovação</span>
               <span class="composer-trigger-caret">${icons.chevronDown}</span>
             </button>
             <div class="composer-tools-menu" id="composer-tools-menu" ${state.composerToolsOpen ? "" : "hidden"}>
@@ -295,11 +295,11 @@ export function renderComposerModeBar() {
   const execModes: Array<{ id: RunMode; label: string; shortLabel: string; tag: string; icon: string; desc: string }> = [
     {
       id: "auto",
-      label: "Auto",
-      shortLabel: "Auto",
-      tag: "Triagem",
+      label: "Automático",
+      shortLabel: "Automático",
+      tag: "Recomendado",
       icon: icons.sparkle,
-      desc: "Decide sozinho: responde direto ou aciona o Squad em worktree isolada",
+      desc: "A IA decide: responde na hora ou chama a equipe completa, em uma cópia separada do projeto",
     },
     {
       id: "direct",
@@ -307,7 +307,7 @@ export function renderComposerModeBar() {
       shortLabel: "Direto",
       tag: "1 Agente",
       icon: icons.bolt,
-      desc: "Resposta direta do Chefe sem delegar — rápido e econômico em tokens",
+      desc: "O Chefe responde sozinho: mais rápido e gasta menos tokens",
     },
     {
       id: "squad",
@@ -315,7 +315,7 @@ export function renderComposerModeBar() {
       shortLabel: "Squad",
       tag: "Paralelo",
       icon: icons.swarm,
-      desc: "Pipeline completo em worktree: Chefe → Devs paralelos → QA → Fecho",
+      desc: "Equipe completa em uma cópia separada do projeto: Chefe → Devs em paralelo → QA → Entrega",
     },
     {
       id: "race",
@@ -323,7 +323,7 @@ export function renderComposerModeBar() {
       shortLabel: "Race",
       tag: "2-4×",
       icon: icons.swarm,
-      desc: "Executa candidatos paralelos em worktrees isoladas e aplica o vencedor",
+      desc: "Várias tentativas ao mesmo tempo, em cópias separadas do projeto; a melhor é aplicada",
     },
   ];
 
@@ -332,9 +332,9 @@ export function renderComposerModeBar() {
       id: "plan",
       label: "Planejar · Feature / Task",
       shortLabel: "Planejar",
-      tag: "Gate",
+      tag: "Projeto atual",
       icon: icons.plan,
-      desc: "Plano arquitetural + fatiamento em projeto existente com aprovação humana",
+      desc: "Monta um plano para o projeto aberto e só começa depois que você aprovar",
     },
     {
       id: "plan:sdd",
@@ -342,7 +342,7 @@ export function renderComposerModeBar() {
       shortLabel: "Planejar · SDD",
       tag: "SDD",
       icon: icons.plan,
-      desc: "Entrevista → Docs & Arquitetura → Jira → Squad travado por gates",
+      desc: "Entrevista → documentos → Jira → equipe; cada etapa espera sua aprovação",
     },
   ];
 
@@ -351,26 +351,12 @@ export function renderComposerModeBar() {
   const modeOpen = state.composerMenuOpen === "mode";
   const permOpen = state.composerMenuOpen === "perm";
 
-  const permOptions: Array<{ id: PermissionMode; label: string; dotClass: string; desc: string }> = [
-    {
-      id: "governed",
-      label: "Governado",
-      dotClass: "perm-dot-governed",
-      desc: "Pede aprovação antes de gravar arquivos ou executar comandos",
-    },
-    {
-      id: "auto_edit",
-      label: "Auto-Edição",
-      dotClass: "perm-dot-auto",
-      desc: "Edita arquivos automaticamente; pede confirmação para comandos",
-    },
-    {
-      id: "full_access",
-      label: "Full Acesso",
-      dotClass: "perm-dot-full",
-      desc: "Autonomia total no workspace para fluxos contínuos sem pausas",
-    },
-  ];
+  const permDots: Record<PermissionMode, string> = {
+    governed: "perm-dot-governed",
+    auto_edit: "perm-dot-auto",
+    full_access: "perm-dot-full",
+  };
+  const permOptions = PERMISSION_MODES.map((m) => ({ ...m, dotClass: permDots[m.id] }));
   const curPerm = permOptions.find((p) => p.id === perm) || permOptions[0];
 
   const renderModeOption = (m: (typeof allModes)[number]) => {
@@ -480,7 +466,11 @@ export function renderComposerModeBar() {
 
   bar.querySelector("#btn-composer-memory")?.addEventListener("click", () => openTeamMemoryFile());
   const toolsLabel = document.getElementById("composer-tools-label");
-  if (toolsLabel) toolsLabel.textContent = `${curMode.shortLabel} · ${curPerm.label}`;
+  if (toolsLabel) {
+    // O botão divide a linha com "Enviar": no modo padrão a forma curta cabe inteira.
+    toolsLabel.textContent = `${curMode.id === "auto" ? "Auto" : curMode.shortLabel} · ${curPerm.label}`;
+    toolsLabel.title = `Modo: ${curMode.label} · Permissão: ${curPerm.label}`;
+  }
 }
 
 export function renderTokenBar() {
@@ -510,7 +500,7 @@ export function renderTokenBar() {
     .join("\n");
   const tokText = sessCache > 0
     ? `${formatTokens(sessReal)} real · ${formatTokens(sessTok)} bruto`
-    : `${formatTokens(sessTok)} tok`;
+    : `${formatTokens(sessTok)} tokens`;
   // Roda a cada frame do streaming: com a estrutura ícone + <span> já montada
   // (aqui ou em updateStatusBar), só o texto é trocado, e só quando muda.
   const tokLabel = tokEl.childElementCount === 2 ? tokEl.lastElementChild : null;
@@ -958,7 +948,7 @@ export function updateMessageElement(el: HTMLElement, m: ChatMessage) {
     const titleWord = m.active ? "Pensando" : "Pensou";
     const thoughtBody = m.text.trim()
       ? renderMarkdownStreamed(`${m.id}:think`, m.text)
-      : `<div class="dim" style="font-size:11.5px">${m.active
+      : `<div class="dim" style="font-size:var(--fs-meta)">${m.active
           ? "Analisando contexto, arquivos e ferramentas disponíveis…"
           : `Concluído em ${escapeHtml(elapsedText)}${m.stepCount ? ` · ${m.stepCount} ação${m.stepCount === 1 ? "" : "es"}` : ""}.`
         }</div>`;

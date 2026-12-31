@@ -48,7 +48,7 @@ function formatShortDate(iso: string): string {
 
 export function renderFileGitInspectPanelHtml(st: FileGitInspectState): string {
   if (st.mode === "none") return "";
-  const title = st.mode === "blame" ? "Git Blame" : "Histórico do Arquivo";
+  const title = st.mode === "blame" ? "Autoria por linha" : "Histórico do Arquivo";
   let body = "";
   if (st.loading) {
     body = `<div class="dim git-inspect-state">${icons.spinner}<span>Carregando ${st.mode === "blame" ? "blame" : "commits"}…</span></div>`;

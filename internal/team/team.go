@@ -150,7 +150,7 @@ type Settings struct {
 	ConfirmShell             *bool              `yaml:"confirm_shell,omitempty" json:"confirm_shell,omitempty"`
 	// ShellUnsandboxed runs run_shell on the host session. Default is false:
 	// the squad shell goes through sandboxx. Outside the sandbox still needs
-	// Full Acesso or an explicit confirmation.
+	// Acesso total or an explicit confirmation.
 	ShellUnsandboxed bool              `yaml:"shell_unsandboxed,omitempty" json:"shell_unsandboxed,omitempty"`
 	SkillAssignments []SkillAssignment `yaml:"skill_assignments,omitempty" json:"skill_assignments,omitempty"`
 }

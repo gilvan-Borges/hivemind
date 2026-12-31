@@ -197,23 +197,29 @@ export function runModeLabel(mode: RunMode): string {
     case "plan:sdd-jira":
       return "SDD · Backlog Jira";
     case "squad":
-      return "Squad Completo";
+      return "Squad (equipe completa)";
     case "race":
-      return "Race (Candidatos)";
+      return "Race (disputa)";
     default:
-      return "Auto (Triagem)";
+      return "Automático";
   }
 }
 
+/** Nome e efeito de cada nível de permissão, iguais em todas as telas (ver internal/team/team.go). */
+export const PERMISSION_MODES: ReadonlyArray<{ id: PermissionMode; label: string; desc: string }> = [
+  { id: "governed", label: "Com aprovação", desc: "Pergunta antes de rodar comandos perigosos e de juntar o trabalho na main" },
+  { id: "auto_edit", label: "Edição automática", desc: "Roda comandos comuns sem perguntar; confirma os combinados e a junção na main" },
+  { id: "full_access", label: "Acesso total", desc: "Trabalha no projeto sem pedir confirmação" },
+];
+
 export function permissionModeLabel(mode: PermissionMode | string | undefined): string {
-  switch (mode) {
-    case "full_access":
-      return "Full Acesso";
-    case "auto_edit":
-      return "Auto-Edição";
-    default:
-      return "Governado";
-  }
+  return (PERMISSION_MODES.find((m) => m.id === mode) ?? PERMISSION_MODES[0]).label;
+}
+
+export function permissionOptionsHtml(current: PermissionMode | string | undefined): string {
+  return PERMISSION_MODES
+    .map((m) => `<option value="${m.id}" title="${escapeHtml(m.desc)}" ${m.id === current ? "selected" : ""}>${escapeHtml(m.label)}</option>`)
+    .join("");
 }
 
 export function matchAgentRuntime(

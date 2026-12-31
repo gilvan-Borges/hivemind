@@ -1,7 +1,7 @@
 import { fileBadge, icons } from "./icons";
 import type { AgentRuntime, ChatMessage, FileNode, PermissionMode, ProjectWorkspaceContext, TextSearchMatch } from "./types";
 import { createRequestSequencer } from "./request-seq";
-import { chipForAgent, escapeHtml, exactTokens, formatTokens, matchAgentRuntime, modelChipHtml, permissionModeLabel, reasonPhrase, renderSkeletonRowsHtml, roleLabelPt } from "./utils";
+import { chipForAgent, escapeHtml, exactTokens, formatTokens, matchAgentRuntime, modelChipHtml, permissionModeLabel, permissionOptionsHtml, reasonPhrase, renderSkeletonRowsHtml, roleLabelPt } from "./utils";
 import { openFolderDialog, refreshSessions } from "./boot";
 import { rebuildChatMessagesFull, renderComposerModeBar, renderTokenBar } from "./chat";
 import { openFileInEditor, renderEditorBody, renderEditorTabs } from "./editor";
@@ -17,6 +17,7 @@ import { api, askConfirm, beginBusyOp, endBusyOp, normalizePathKey, setStatus, s
 import { editorTabKey, syncCodeMirrorDoc } from "./cm-editor";
 import { syncEditorInlineReview } from "./inline-ai";
 import { openMissionControlTab, openTeamConfigTab, openTeamMemoryFile, updateMissionBoardIfOpen } from "./teamconfig";
+import { keepRowFocus, rowAttrs, syncRowStops } from "./row-nav";
 
 export let globalSearchTimer = 0;
 
@@ -123,11 +124,7 @@ export async function refreshExplorerTree() {
         state.expandedDirs.delete(dir);
       }
     }
-    const body = document.getElementById("explorer-tree-body");
-    if (body) {
-      body.innerHTML = renderExplorerTreeHtml();
-      bindTreeRowClicks();
-    }
+    redrawExplorerTree();
   } finally {
     endBusyOp("explorer-refresh");
     refreshBtn?.classList.remove("is-spinning");
@@ -190,7 +187,7 @@ export function renderTreeNodes(
         const hasModChild = gitMap.dirs.has(n.relPath);
         const fColor = treeFolderColor(n.name);
         return `
-          <div class="tree-row ${hasModChild ? "git-mod" : ""} ${isDim ? "is-dimmed" : ""}" data-dir="${escapeHtml(n.relPath)}" style="padding-left:${pad}px" title="${escapeHtml(n.relPath)}">
+          <div class="tree-row ${hasModChild ? "git-mod" : ""} ${isDim ? "is-dimmed" : ""}" ${rowAttrs(`dir:${n.relPath}`)} role="treeitem" aria-level="${depth + 1}" aria-expanded="${open}" aria-label="${escapeHtml(n.name)}" data-dir="${escapeHtml(n.relPath)}" style="padding-left:${pad}px" title="${escapeHtml(n.relPath)}">
             ${guidesHtml}
             <span class="tree-chevron">${open ? icons.chevronDown : icons.chevronRight}</span>
             <span class="tree-folder-icon" style="color:${fColor}">${open ? icons.folderOpen : icons.folderClosed}</span>
@@ -198,8 +195,8 @@ export function renderTreeNodes(
             ${hasModChild ? `<span class="tree-dir-dot" title="Contém arquivos modificados"></span>` : ""}
             <span class="tree-actions">
               <button class="tree-act-btn" data-tree-newfile="${escapeHtml(n.relPath)}" title="Novo arquivo nesta pasta">${icons.plus}</button>
-              <button class="tree-act-btn" data-tree-rename="${escapeHtml(n.relPath)}" title="Renomear">${icons.editPen}</button>
-              <button class="tree-act-btn" data-tree-delete="${escapeHtml(n.relPath)}" title="Excluir">${icons.trash}</button>
+              <button class="tree-act-btn" data-tree-rename="${escapeHtml(n.relPath)}" data-row-rename title="Renomear (F2)">${icons.editPen}</button>
+              <button class="tree-act-btn" data-tree-delete="${escapeHtml(n.relPath)}" data-row-delete title="Excluir (Delete)">${icons.trash}</button>
             </span>
           </div>
           ${childrenHtml}
@@ -217,14 +214,14 @@ export function renderTreeNodes(
           ? `<span class="tree-git-badge mod" title="Arquivo modificado">M</span>`
           : "";
       return `
-        <div class="tree-row ${isAct} ${gitCls} ${inheritedDim ? "is-dimmed" : ""}" data-file="${escapeHtml(n.relPath)}" data-name="${escapeHtml(n.name)}" style="padding-left:${pad + 19}px" title="${escapeHtml(n.relPath)}">
+        <div class="tree-row ${isAct} ${gitCls} ${inheritedDim ? "is-dimmed" : ""}" ${rowAttrs(`file:${n.relPath}`)} role="treeitem" aria-level="${depth + 1}" aria-selected="${Boolean(isAct)}" aria-label="${escapeHtml(n.name)}" data-file="${escapeHtml(n.relPath)}" data-name="${escapeHtml(n.name)}" style="padding-left:${pad + 19}px" title="${escapeHtml(n.relPath)}">
           ${guidesHtml}
           ${fileBadge(n.name)}
           <span class="tree-name">${escapeHtml(n.name)}</span>
           ${gitBadge}
           <span class="tree-actions">
-            <button class="tree-act-btn" data-tree-rename="${escapeHtml(n.relPath)}" title="Renomear">${icons.editPen}</button>
-            <button class="tree-act-btn" data-tree-delete="${escapeHtml(n.relPath)}" title="Excluir">${icons.trash}</button>
+            <button class="tree-act-btn" data-tree-rename="${escapeHtml(n.relPath)}" data-row-rename title="Renomear (F2)">${icons.editPen}</button>
+            <button class="tree-act-btn" data-tree-delete="${escapeHtml(n.relPath)}" data-row-delete title="Excluir (Delete)">${icons.trash}</button>
           </span>
         </div>
       `;
@@ -234,7 +231,9 @@ export function renderTreeNodes(
 
 export function highlightActiveTreeRow() {
   document.querySelectorAll("#left-sidebar [data-file]").forEach((el) => {
-    el.classList.toggle("active", (el as HTMLElement).dataset.file === state.activeEditorPath);
+    const on = (el as HTMLElement).dataset.file === state.activeEditorPath;
+    el.classList.toggle("active", on);
+    el.setAttribute("aria-selected", String(on));
   });
 }
 
@@ -365,7 +364,7 @@ export function renderLeftSidebar() {
   // Evita IDs duplicados entre #left-sidebar e #center-stage durante bindGitSidebarEvents.
   clearCenterStage();
   try {
-    renderLeftSidebarInner(sidebar);
+    keepRowFocus(() => renderLeftSidebarInner(sidebar));
   } finally {
     placeGitTabContent(sidebar);
     if (preserveScroll && prevScrollTop > 0) {
@@ -396,13 +395,13 @@ function renderLeftSidebarInner(sidebar: HTMLElement) {
       <div class="sidebar-header">
         <span class="eyebrow">Busca no Código</span>
         <div class="spacer"></div>
-        <span class="dim" style="font-size:10.5px">Ctrl+Shift+F</span>
+        <span class="dim" style="font-size:var(--fs-tag)">Ctrl+Shift+F</span>
       </div>
       <div class="sidebar-filter" style="display:flex;gap:5px">
         <input id="global-search-input" placeholder="Buscar texto nos arquivos…" value="${escapeHtml(state.textSearch.query)}" style="flex:1" />
         <button class="mini primary" id="btn-run-global-search">${icons.search}</button>
       </div>
-      <div class="sidebar-body" id="global-search-results">
+      <div class="sidebar-body" id="global-search-results" data-row-list="y" role="tree" aria-label="Resultados da busca">
         ${renderGlobalSearchResultsHtml()}
       </div>
     `;
@@ -425,9 +424,9 @@ function renderLeftSidebarInner(sidebar: HTMLElement) {
           <div style="display:flex;align-items:center;gap:6px;font-size:18px;font-weight:700;font-family:var(--mono);color:var(--text)">
             ${icons.bolt}
             <span>${exactTokens(projTotal)}</span>
-            <span class="dim" style="font-size:11px;font-weight:400">tokens</span>
+            <span class="dim" style="font-size:var(--fs-note);font-weight:400">tokens</span>
           </div>
-          <div class="dim" style="font-family:var(--mono);font-size:11px">
+          <div class="dim" style="font-family:var(--mono);font-size:var(--fs-note)">
             ${(() => {
               const pCache = sum.projectCachedReadTokens || 0;
               const pReal = Math.max(0, sum.projectInputTokens - pCache);
@@ -454,9 +453,9 @@ function renderLeftSidebarInner(sidebar: HTMLElement) {
               <div class="session-title" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}${s.kind === "hive" ? ` <span class="dim">· Hive</span>` : ""}</div>
               <div class="session-meta">
                 <span>${escapeHtml(s.updatedAt)}${s.jiraKey ? ` · <strong>${escapeHtml(s.jiraKey)}</strong>` : ""}</span>
-                <span class="tok-pill" title="${tip}">${icons.bolt}<span>${exactTokens(s.totalTokens)} tok</span></span>
+                <span class="tok-pill" title="${tip}">${icons.bolt}<span>${exactTokens(s.totalTokens)} tokens</span></span>
               </div>
-              <div class="dim" style="font-family:var(--mono);font-size:10.5px">
+              <div class="dim" style="font-family:var(--mono);font-size:var(--fs-tag)">
                 ${line}
               </div>
               <div style="display:flex;gap:6px;margin-top:2px">
@@ -515,7 +514,7 @@ function renderLeftSidebarInner(sidebar: HTMLElement) {
       <div class="sidebar-header">
         <span class="eyebrow">Equipe (${agents.length})</span>
         <div class="spacer"></div>
-        <button class="mini" id="btn-open-mission-sb" title="Abrir Quadro Multiagente">${icons.swarm}<span>Quadro</span></button>
+        <button class="icon-btn" id="btn-open-mission-sb" title="Abrir Quadro Multiagente" aria-label="Abrir Quadro Multiagente">${icons.swarm}</button>
         <button class="mini" id="btn-config-team" title="Configurar Equipe e Skills">${icons.settings}<span>Config</span></button>
       </div>
       <div class="sidebar-body team-sb-body">
@@ -533,9 +532,7 @@ function renderLeftSidebarInner(sidebar: HTMLElement) {
               <label class="team-sb-label" for="sb-permission-select">Permissão & Autonomia</label>
             </div>
             <select id="sb-permission-select" class="team-sb-select">
-              <option value="governed" ${permMode === "governed" ? "selected" : ""}>Governado (Worktree + PR + Aprovação)</option>
-              <option value="auto_edit" ${permMode === "auto_edit" ? "selected" : ""}>Auto-Edição (Edições e comandos livres)</option>
-              <option value="full_access" ${permMode === "full_access" ? "selected" : ""}>Full Acesso & Permissão Total</option>
+              ${permissionOptionsHtml(permMode)}
             </select>
             ${state.cursorCLI?.sandboxWarning ? `
               <details class="team-sb-sandbox-note">
@@ -562,9 +559,9 @@ function renderLeftSidebarInner(sidebar: HTMLElement) {
                 <span class="team-sb-flow-sep">→</span>
                 <span>QA</span>
                 <span class="team-sb-flow-sep">→</span>
-                <span>Fecho</span>
+                <span>Entrega</span>
               </span>
-              ${maxTok > 0 ? `<span class="team-sb-limit-pill">${exactTokens(maxTok)} tok</span>` : ""}
+              ${maxTok > 0 ? `<span class="team-sb-limit-pill">${exactTokens(maxTok)} tokens</span>` : ""}
             </div>
           </div>
         </section>
@@ -600,7 +597,7 @@ function renderLeftSidebarInner(sidebar: HTMLElement) {
     <div class="sidebar-filter">
       <input id="explorer-filter" placeholder="Filtrar arquivos…" value="${escapeHtml(state.explorerFilter)}" />
     </div>
-    <div class="sidebar-body" id="explorer-tree-body">
+    <div class="sidebar-body" id="explorer-tree-body" data-row-list="y" role="tree" aria-label="Arquivos do projeto">
       ${renderExplorerTreeHtml()}
     </div>
   `;
@@ -619,7 +616,7 @@ export function renderGlobalSearchResultsHtml(): string {
   }
   return state.textSearch.results
     .map((m, i) => `
-      <div class="search-hit" data-search-hit="${i}">
+      <div class="search-hit" ${rowAttrs(`${m.relPath}:${m.line}:${i}`)} role="treeitem" aria-level="1" data-search-hit="${i}">
         <div class="search-hit-file">${escapeHtml(m.relPath)}:${m.line}</div>
         <div class="search-hit-line">${escapeHtml(m.preview)}</div>
       </div>
@@ -688,6 +685,7 @@ export function bindGlobalSearchEvents() {
 export function bindGlobalSearchHits() {
   const box = document.getElementById("global-search-results");
   if (!box) return;
+  syncRowStops();
   box.querySelectorAll("[data-search-hit]").forEach((el) => {
     el.addEventListener("click", () => {
       const idx = parseInt((el as HTMLElement).dataset.searchHit || "0", 10);
@@ -821,9 +819,9 @@ export function renderExplorerTreeHtml(): string {
             ? `<span class="tree-git-badge mod">M</span>`
             : "";
         return `
-          <div class="tree-row ${isAct} ${gitCls}" data-file="${escapeHtml(rel)}" data-name="${escapeHtml(name)}" style="padding-left:10px" title="${escapeHtml(rel)}">
+          <div class="tree-row ${isAct} ${gitCls}" ${rowAttrs(`file:${rel}`)} role="treeitem" aria-level="1" aria-selected="${Boolean(isAct)}" aria-label="${escapeHtml(rel)}" data-file="${escapeHtml(rel)}" data-name="${escapeHtml(name)}" style="padding-left:10px" title="${escapeHtml(rel)}">
             ${fileBadge(name)}
-            <span class="tree-name">${escapeHtml(name)}${dirPart ? ` <span class="dim" style="font-size:10.5px">· ${escapeHtml(dirPart)}</span>` : ""}</span>
+            <span class="tree-name">${escapeHtml(name)}${dirPart ? ` <span class="dim" style="font-size:var(--fs-tag)">· ${escapeHtml(dirPart)}</span>` : ""}</span>
             ${gitBadge}
           </div>
         `;
@@ -876,7 +874,7 @@ export function renderAgentCardsHtml(agents: AgentRuntime[]): string {
             ${a.tool ? `<div class="agent-tool-line">${icons.bolt}<span>${escapeHtml(a.tool)}</span></div>` : ""}
             ${a.tokens > 0
               ? `<div class="agent-token-row" title="Entrada: ${exactTokens(a.inTokens)} | Saída: ${exactTokens(a.outTokens)} | Chamadas: ${a.calls}">
-                  <span class="agent-token-total">${icons.tokens}<span>${exactTokens(a.tokens)} tok</span></span>
+                  <span class="agent-token-total">${icons.tokens}<span>${exactTokens(a.tokens)} tokens</span></span>
                   <span class="agent-token-split">↑${formatTokens(a.inTokens)} ↓${formatTokens(a.outTokens)} · ${a.calls}x</span>
                 </div>`
               : ""
@@ -929,11 +927,7 @@ export function bindExplorerEvents() {
     explorerFilterSeq.invalidate();
     if (!q) {
       state.explorerFilterResults = [];
-      const body = document.getElementById("explorer-tree-body");
-      if (body) {
-        body.innerHTML = renderExplorerTreeHtml();
-        bindTreeRowClicks();
-      }
+      redrawExplorerTree();
       return;
     }
     explorerFilterTimer = window.setTimeout(async () => {
@@ -945,11 +939,7 @@ export function bindExplorerEvents() {
         if (!explorerFilterSeq.isCurrent(token) || state.project?.root !== root) return;
         state.explorerFilterResults = res;
       }
-      const body = document.getElementById("explorer-tree-body");
-      if (body) {
-        body.innerHTML = renderExplorerTreeHtml();
-        bindTreeRowClicks();
-      }
+      redrawExplorerTree();
     }, 60);
   });
 
@@ -968,7 +958,17 @@ export function bindExplorerEvents() {
   bindTreeRowClicks();
 }
 
-export function bindTreeRowClicks() {
+/** Redesenha só a árvore, sem perder a linha em que o teclado estava. */
+export function redrawExplorerTree() {
+  const body = document.getElementById("explorer-tree-body");
+  if (!body) return;
+  keepRowFocus(() => {
+    body.innerHTML = renderExplorerTreeHtml();
+    bindTreeRowClicks();
+  });
+}
+
+function bindTreeRowClicks() {
   const body = document.getElementById("explorer-tree-body");
   if (!body) return;
 
@@ -1014,8 +1014,7 @@ export function bindTreeRowClicks() {
           }
         }
       }
-      body.innerHTML = renderExplorerTreeHtml();
-      bindTreeRowClicks();
+      redrawExplorerTree();
     });
   });
 

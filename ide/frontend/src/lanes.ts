@@ -9,6 +9,7 @@ import { TEAM_CONFIG_TAB_KEY, api, askConfirm, nextLaneSeq, setStatus, state, to
 import { buildDraftFromProject, updateMissionBoardIfOpen } from "./teamconfig";
 import { disposeLanePTY } from "./terminal";
 import { setHtmlIfChanged } from "./html-cache";
+import { keepRowFocus, rowAttrs } from "./row-nav";
 
 export function buildAgentRuntimes(teamName: string): AgentRuntime[] {
   const teams = state.project?.teamConfig?.teams || [];
@@ -397,7 +398,7 @@ export function renderLaneBarOnly() {
       const display = laneDisplayName(l);
       const isEditing = editingLaneId === l.id;
       return `
-      <div class="lane-pill ${l.id === lane?.id ? "active" : ""} ${isEditing ? "editing" : ""}" data-lane="${l.id}" role="tab" aria-selected="${l.id === lane?.id ? "true" : "false"}">
+      <div class="lane-pill ${l.id === lane?.id ? "active" : ""} ${isEditing ? "editing" : ""}" ${rowAttrs(l.id)} data-lane="${l.id}" role="tab" aria-selected="${l.id === lane?.id ? "true" : "false"}">
         ${l.running ? `<span class="lane-dot"></span>` : ""}
         ${isEditing
           ? `<input type="text" class="lane-rename-input" id="lane-rename-input" value="${escapeHtml(display)}" maxlength="40" aria-label="Novo nome da aba" />`
@@ -408,10 +409,10 @@ export function renderLaneBarOnly() {
           const saved = l.sessionSavedTokens || 0;
           const real = Math.max(0, l.sessionTotalTokens - cached);
           const tip = `Bruto: ${exactTokens(l.sessionTotalTokens)} | Real: ${exactTokens(real)} | Cache: ${exactTokens(cached)} | Evitados: ~${exactTokens(cached + saved)}`;
-          return `<span class="dim" style="font-size:10px" title="${escapeHtml(tip)}">${cached > 0 ? `${formatTokens(real)} / ${formatTokens(l.sessionTotalTokens)}` : formatTokens(l.sessionTotalTokens)}</span>`;
+          return `<span class="dim" style="font-size:var(--fs-tag)" title="${escapeHtml(tip)}">${cached > 0 ? `${formatTokens(real)} / ${formatTokens(l.sessionTotalTokens)}` : formatTokens(l.sessionTotalTokens)}</span>`;
         })() : ""}
-        ${!isEditing ? `<button type="button" class="lane-edit-btn" data-rename-lane="${l.id}" title="Renomear aba desta equipe" aria-label="Renomear ${escapeHtml(display)}">${icons.editPen}</button>` : ""}
-        <button type="button" class="lane-close-x" data-close-lane="${l.id}" title="Excluir equipe e parar todos os serviços" aria-label="Excluir equipe ${escapeHtml(display)}">${icons.closeSmall}</button>
+        ${!isEditing ? `<button type="button" class="lane-edit-btn" data-rename-lane="${l.id}" data-row-rename title="Renomear aba desta equipe (F2)" aria-label="Renomear ${escapeHtml(display)}">${icons.editPen}</button>` : ""}
+        <button type="button" class="lane-close-x" data-close-lane="${l.id}" data-row-delete title="Excluir equipe e parar todos os serviços (Delete)" aria-label="Excluir equipe ${escapeHtml(display)}">${icons.closeSmall}</button>
       </div>
     `;
     }).join("");
@@ -423,7 +424,9 @@ export function renderLaneBarOnly() {
     renameInput && document.activeElement === renameInput &&
     renameInput.closest<HTMLElement>("[data-lane]")?.dataset.lane === editingLaneId,
   );
-  if (bar && !isRenaming && setHtmlIfChanged(bar, barHtml)) {
+  let redrawn = false;
+  if (bar && !isRenaming) keepRowFocus(() => { redrawn = setHtmlIfChanged(bar, barHtml); });
+  if (bar && redrawn) {
     if (editingLaneId) {
       const activeEditId = editingLaneId;
       const input = document.getElementById("lane-rename-input") as HTMLInputElement | null;
@@ -513,7 +516,7 @@ export function renderPipelineBar() {
     { id: "chief", name: "chefe" },
     { id: "dev", name: "dev" },
     { id: "qa", name: "qa" },
-    { id: "closing", name: "fecho" },
+    { id: "closing", name: "entrega" },
   ];
   const html = steps
     .map((s, idx) => {
