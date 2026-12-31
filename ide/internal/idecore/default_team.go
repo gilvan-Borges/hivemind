@@ -29,6 +29,13 @@ var defaultTeamModels = []struct{ provider, model string }{
 	{"vertex", "vertex:gemini-flash-latest"},
 }
 
+// accountModel troca o modelo da tabela nos provedores em que ele depende da
+// conta: assinatura Go ou só Zen no OpenCode, endereço próprio na OpenAI.
+var accountModel = map[string]func(context.Context) string{
+	"opencode": modelx.OpenCodeDefaultModel,
+	"openai":   modelx.OpenAIDefaultModel,
+}
+
 // connectedProviders informa quais provedores têm credencial neste workspace.
 // É variável para os testes não dependerem das contas da máquina.
 var connectedProviders = func(workspace string) map[string]bool {
@@ -50,9 +57,13 @@ var agyReady = func(workspace string) bool {
 func defaultTeamModel(workspace string) (string, error) {
 	connected := connectedProviders(workspace)
 	for _, c := range defaultTeamModels {
-		if connected[c.provider] && (c.provider != "agy" || agyReady(workspace)) {
-			return c.model, nil
+		if !connected[c.provider] || (c.provider == "agy" && !agyReady(workspace)) {
+			continue
 		}
+		if pick := accountModel[c.provider]; pick != nil {
+			return pick(modelx.WithWorkspace(context.Background(), workspace)), nil
+		}
+		return c.model, nil
 	}
 	return "", ErrNoAIConnected
 }

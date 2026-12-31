@@ -391,22 +391,13 @@ func lookupOpenCodeRoute(ctx context.Context, tier, modelID, apiKey, zenBaseURL 
 	return fallbackOpenCodeRoute(tier, modelID, zenBaseURL)
 }
 
-// NewOpenCode constructs an ADK model.LLM backed by the OpenCode Go or OpenCode Zen HTTP API
-// using a portable API token (OPENCODE_API_KEY / credentials.json) — no local CLI required.
-func NewOpenCode(ctx context.Context, modelName string) (model.LLM, error) {
-	tier, modelID := ParseOpenCodeSpec(modelName)
-	if modelID == "" || strings.EqualFold(modelID, "opencode") || strings.EqualFold(modelID, "opencode-go") {
-		if tier == "go" {
-			modelID = "deepseek-v4.1-flash"
-		} else {
-			modelID = "big-pickle"
-		}
-	}
+// openCodeCredentials resolve a chave e a URL do Zen que valem para o contexto:
+// primeiro o perfil do workspace, depois as credenciais globais quando permitido.
+func openCodeCredentials(ctx context.Context) (apiKey, zenBaseURL string, err error) {
 	prof, mode, _ := ResolveProfile(ctx, "opencode")
 	if mode == "isolated" {
-		return nil, fmt.Errorf("nenhum token OpenCode vinculado a esta organização")
+		return "", "", fmt.Errorf("nenhum token OpenCode vinculado a esta organização")
 	}
-	var apiKey, zenBaseURL string
 	profileOnly := prof != nil && (len(prof.OrgPatterns) > 0 || mode == "auto_org" || mode == "manual" || mode == "override")
 	if prof != nil {
 		apiKey = firstNonEmpty(profileEnvValue(prof, "OPENCODE_API_KEY"), profileEnvValue(prof, "OPENCODE_ZEN_API_KEY"))
@@ -421,6 +412,24 @@ func NewOpenCode(ctx context.Context, modelName string) (model.LLM, error) {
 	}
 	if zenBaseURL == "" {
 		zenBaseURL = OpenCodeDefaultBaseURL
+	}
+	return apiKey, zenBaseURL, nil
+}
+
+// NewOpenCode constructs an ADK model.LLM backed by the OpenCode Go or OpenCode Zen HTTP API
+// using a portable API token (OPENCODE_API_KEY / credentials.json) — no local CLI required.
+func NewOpenCode(ctx context.Context, modelName string) (model.LLM, error) {
+	tier, modelID := ParseOpenCodeSpec(modelName)
+	if modelID == "" || strings.EqualFold(modelID, "opencode") || strings.EqualFold(modelID, "opencode-go") {
+		if tier == "go" {
+			modelID = "deepseek-v4.1-flash"
+		} else {
+			modelID = "big-pickle"
+		}
+	}
+	apiKey, zenBaseURL, err := openCodeCredentials(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if apiKey == "" {
 		if isOpenCodeFreeModel(modelID) {

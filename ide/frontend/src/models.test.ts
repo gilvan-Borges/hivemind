@@ -18,6 +18,12 @@ describe("seletor de provedor Jev", () => {
     expect(getModelsForProvider("jev")[0]?.value).toBe("jev:auto");
   });
 
+  it("reconhece modelos de um endereço próprio compatível com a OpenAI", () => {
+    expect(inferModelProvider("openai:llama3.1:8b")).toBe("openai");
+    expect(inferModelProvider("openai:acme/modelo-local")).toBe("openai");
+    expect(inferModelProvider("openai/gpt-4.1")).toBe("openrouter");
+  });
+
   it("renderiza painel de saúde dos provedores sem vazar segredos e sinaliza esgotamento", () => {
     const html = renderJevProviderHealthPanelHtml([
       {

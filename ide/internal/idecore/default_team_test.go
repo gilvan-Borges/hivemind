@@ -149,3 +149,24 @@ func TestRunTurnWithoutTeamOrAIReturnsClearError(t *testing.T) {
 		t.Fatalf("erro = %v, esperado ErrNoAIConnected", err)
 	}
 }
+
+func TestDefaultTeamAsksAccountForModel(t *testing.T) {
+	prev := accountModel
+	t.Cleanup(func() { accountModel = prev })
+	accountModel = map[string]func(context.Context) string{
+		"opencode": func(context.Context) string { return "opencode:glm-5.3" },
+		"openai":   func(context.Context) string { return "openai:llama3.1:8b" },
+	}
+	for provider, want := range map[string]string{"opencode": "opencode:glm-5.3", "openai": "openai:llama3.1:8b"} {
+		withConnectedProviders(t, provider)
+		cfg, err := EnsureTeam(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range cfg.Teams[0].Agents {
+			if a.Model != want || a.Provider != provider {
+				t.Errorf("%s: agente %s usa %s/%s, esperado %s", provider, a.Name, a.Provider, a.Model, want)
+			}
+		}
+	}
+}
